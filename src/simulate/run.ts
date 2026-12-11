@@ -1,31 +1,37 @@
 /**
- * Hourly simulation (PLAN §4): sun -> transposition -> horizon -> IAM/soiling
+ * Hourly simulation (physical chain): sun -> transposition -> horizon -> IAM -> soiling
  * -> cell temperature -> single-diode MPP -> DC losses -> inverter -> AC losses.
  *
  * Energy bookkeeping telescopes by construction:
- *   grid = Pmpp(Geff,25°C) − thermal − moduleQuality − LID − mismatch
+ *   grid = Geff·Pnom − irradiance − thermal − LID − moduleQuality − mismatch
  *          − DC wiring − inverter(minP, overload, minV, maxV, maxI, conversion)
  *          − AC wiring − availability        (all kWh; thermal is signed)
  * The loss diagram in the UI reports exactly these terms.
  *
- * Note: hourly averaging underestimates inverter clipping (PLAN §4.2).
+ * Note: hourly averaging underestimates inverter clipping.
  */
 import type { ArrayConfig, InverterDatasheet, Layout, ModuleDatasheet, TmyHour } from '../types';
 import { moduleAreaM2, modulePnomWp } from '../types';
-import { sunPosition, aoiProjection, extraterrestrialIrradiance, relativeAirmass } from '../physics/sun';
+import { sunForInterval, sunPosition, aoiProjection, extraterrestrialIrradiance, relativeAirmass } from '../physics/sun';
 import { transpose } from '../physics/transposition';
-import { effectiveIrradiance, isSunAboveHorizon } from '../physics/optical';
+import { isSunAboveHorizon } from '../physics/optical';
+import { iamAt, integratedIam } from '../physics/iam';
 import { cellTemperature } from '../physics/thermal';
-import { moduleMpp } from '../physics/module';
+import { calcparamsSingleDiode, diodeCurrentAtVoltage, moduleMpp, singleDiodeMpp } from '../physics/module';
 import type { ModuleModel } from '../physics/module';
-import { runInverter } from '../physics/inverter';
+import { runInverterInputs } from '../physics/inverter';
 import { dcWiringResistance, dcWiringLossW } from '../physics/losses';
-import { standardOffsetHours, tmySlotMidpointUtcMs, tmyIndexParts } from '../weather/timeconv';
+import { allocateMppt } from '../physics/mppt';
+import type { MpptInput } from '../physics/mppt';
+import type { InverterOperatingPoint } from '../physics/inverter';
+import { HOUR_MS, standardOffsetHours, tmySlotMidpointUtcMs, tmyIndexParts } from '../weather/timeconv';
 
 export interface SimulationInput {
   latDeg: number;
   lonDeg: number;
   tmy: TmyHour[];
+  /** Time shift: irradiance instant minus the middle of the slot, hours (0 = hourly mean). */
+  timeShiftH?: number;
   array: ArrayConfig;
   moduleModel: ModuleModel;
   module: ModuleDatasheet;
@@ -56,7 +62,18 @@ export interface HourlyResult {
 }
 
 export interface LossSummary {
-  /** Module Pmpp at effective irradiance and 25 °C cell temperature (chain input). */
+  /** Irradiation cascade, kWh/m²: horizontal -> plane -> horizon -> IAM -> soiling -> effective. */
+  globHor: number;
+  globInc: number;
+  horizonLoss: number;
+  iamLoss: number;
+  soilingLoss: number;
+  globEff: number;
+  /** Array energy at STC efficiency for the effective irradiation, kWh. */
+  nominal: number;
+  /** Loss due to irradiance level (one-diode model), kWh. */
+  irradianceLevel: number;
+  /** Module Pmpp at effective irradiance and 25 °C cell temperature. */
   at25C: number;
   thermal: number;
   moduleQuality: number;
@@ -95,19 +112,47 @@ export interface SimulationResult {
 export function runSimulation(input: SimulationInput): SimulationResult {
   const { latDeg, lonDeg, tmy, array, moduleModel, module, inverter, layout } = input;
   const offset = standardOffsetHours(lonDeg);
-  const n = layout.modulesPerString;
-  const strings = layout.totalStrings;
-  const modulesTotal = n * strings;
-  const areaM2 = modulesTotal * moduleAreaM2(module);
-  const kwp = (modulesTotal * modulePnomWp(module)) / 1000;
-  const moduleEffStc = modulePnomWp(module) / (1000 * moduleAreaM2(module));
-
+  const moduleArea = moduleAreaM2(module);
+  const moduleEffStc = modulePnomWp(module) / (1000 * moduleArea);
   const stcMpp = moduleMpp(moduleModel, 1000, 25);
-  const arrayVmpStc = n * stcMpp.vMp;
-  const arrayImpStc = strings * stcMpp.iMp;
-  const wiring = dcWiringResistance(array.dcWiringLossAtStc, arrayVmpStc, arrayImpStc);
+
+  const planes = [
+    { tiltDeg: array.tiltDeg, azimuthDeg: array.azimuthDeg, modulesPerString: layout.modulesPerString, strings: layout.totalStrings },
+    ...(array.extraPlanes ?? []),
+  ]
+    .filter((p) => p.strings > 0 && p.modulesPerString > 0)
+    .map((p) => {
+      const integrated = integratedIam(p.tiltDeg, array.iamModel, p.azimuthDeg, array.horizon);
+      return {
+        ...p,
+        modules: p.modulesPerString * p.strings,
+        iamDiffuse: integrated.diffuse,
+        iamGround: integrated.ground,
+        skyVisible: integrated.skyVisible,
+        /** Wiring resistance seen by one string. */
+        wiring: dcWiringResistance(array.dcWiringLossAtStc, p.modulesPerString * stcMpp.vMp, stcMpp.iMp),
+      };
+    });
+  const modulesTotal = planes.reduce((t, p) => t + p.modules, 0);
+  const areaM2 = modulesTotal * moduleArea;
+  const kwp = (modulesTotal * modulePnomWp(module)) / 1000;
+
+  const allocation = allocateMppt(planes, layout.inverterCount, inverter.mpptCount);
+  if (!allocation) throw new Error(`${planes.length} orientations need at least ${planes.length} MPPT inputs; the inverters have ${layout.inverterCount * inverter.mpptCount}.`);
+  // Identical inverters are simulated once.
+  const inverterGroups = new Map<string, { inputs: MpptInput[]; count: number }>();
+  for (const inputs of allocation) {
+    if (inputs.length === 0) continue;
+    const sig = JSON.stringify(inputs);
+    const g = inverterGroups.get(sig);
+    if (g) g.count++;
+    else inverterGroups.set(sig, { inputs, count: 1 });
+  }
+  const groups = [...inverterGroups.values()];
+  const shiftMs = (input.timeShiftH ?? 0) * HOUR_MS;
 
   const L: LossSummary = {
+    globHor: 0, globInc: 0, horizonLoss: 0, iamLoss: 0, soilingLoss: 0, globEff: 0, nominal: 0, irradianceLevel: 0,
     at25C: 0, thermal: 0, moduleQuality: 0, lid: 0, mismatch: 0, dcWiring: 0,
     invMinPower: 0, invOverload: 0, invMinVoltage: 0, invMaxVoltage: 0, invMaxCurrent: 0,
     invConversion: 0, acWiring: 0, availability: 0, grid: 0,
@@ -119,113 +164,157 @@ export function runSimulation(input: SimulationInput): SimulationResult {
 
   for (let idx = 0; idx < tmy.length; idx++) {
     const h = tmy[idx]!;
+    L.globHor += h.ghi / 1000;
     const { month } = tmyIndexParts(idx);
     const m = monthly[month - 1]!;
     m.horizontalIrradiationKwhM2 += h.ghi / 1000;
 
     const isDay = h.ghi + h.dni + h.dhi > 0.5;
     let poa = 0;
-    let geff = 0;
-    let tcell = h.tempC;
+    let geffMean = 0;
+    let tcellMean = isDay ? 0 : h.tempC;
     let pdcInv = 0;
     let pGrid = 0;
 
     if (isDay) {
       const midUtc = tmySlotMidpointUtcMs(idx, offset);
-      const sun = sunPosition(midUtc, latDeg, lonDeg);
-      const cosAoi = aoiProjection(array.tiltDeg, array.azimuthDeg, sun.apparentZenithDeg, sun.azimuthDeg);
-      const aboveHorizon = sun.elevationDeg > -2 && isSunAboveHorizon(array.horizon, sun.azimuthDeg, sun.apparentElevationDeg);
-      const dniBeam = aboveHorizon ? h.dni : 0;
-      const t = transpose(
-        {
-          surfaceTiltDeg: array.tiltDeg,
-          surfaceAzimuthDeg: array.azimuthDeg,
-          apparentZenithDeg: sun.apparentZenithDeg,
-          solarAzimuthDeg: sun.azimuthDeg,
-          dni: dniBeam,
-          dhi: h.dhi,
-          ghi: h.ghi,
-          dniExtra: extraterrestrialIrradiance(midUtc),
-          airmassRelative: relativeAirmass(sun.apparentZenithDeg),
-          albedo: array.albedo,
-        },
-        cosAoi,
-        array.transposition,
-      );
-      poa = t.total;
-      const aoiDeg = cosAoi >= -1 && cosAoi <= 1 ? (Math.acos(Math.min(1, Math.max(-1, cosAoi))) * 180) / Math.PI : 180;
-      const eff = effectiveIrradiance(t.beam, t.skyDiffuse, t.groundReflected, aoiDeg, {
-        b0: array.iamBeamB0,
-        iamDiffuse: array.iamDiffuse,
-        iamAlbedo: array.iamAlbedo,
-        soilingLoss: array.soilingMonthly[month - 1] ?? 0,
-      });
-      geff = eff.total;
-      tcell = cellTemperature(h.tempC, geff, h.windSpeed, { uc: array.uc, uv: array.uv, moduleEffStc });
+      const sun = shiftMs !== 0
+        ? sunPosition(midUtc + shiftMs, latDeg, lonDeg)
+        : sunForInterval(midUtc - HOUR_MS / 2, midUtc + HOUR_MS / 2, latDeg, lonDeg);
+      const eni = extraterrestrialIrradiance(midUtc);
+      const airmass = relativeAirmass(sun.apparentZenithDeg);
+      const sunVisible = array.horizon.length === 0 || isSunAboveHorizon(array.horizon, sun.azimuthDeg, sun.apparentElevationDeg);
+      const soiling = array.soilingMonthly[month - 1] ?? 0;
 
-      if (geff > 0.5) {
-        const p25mod = moduleMpp(moduleModel, geff, 25).pMp;
-        const pt = moduleMpp(moduleModel, geff, tcell);
-        const p25 = p25mod * modulesTotal;
-        let p = pt.pMp * modulesTotal;
+      /** Operating point of one string of each plane, after the DC losses. */
+      const strings = planes.map((plane): { v: number; i: number; p: number; currentAt: (v: number) => number } | null => {
+        const share = plane.modules / modulesTotal;
+        const planeKwp = kwp * share;
+        const cosAoi = aoiProjection(plane.tiltDeg, plane.azimuthDeg, sun.apparentZenithDeg, sun.azimuthDeg);
+        const t = transpose(
+          {
+            surfaceTiltDeg: plane.tiltDeg,
+            surfaceAzimuthDeg: plane.azimuthDeg,
+            apparentZenithDeg: sun.apparentZenithDeg,
+            solarAzimuthDeg: sun.azimuthDeg,
+            // Beam is cut below 2° sun height (standard cutoff); never above extraterrestrial.
+            dni: sun.elevationDeg < 2 ? 0 : Math.min(h.dni, eni),
+            dhi: h.dhi,
+            ghi: h.ghi,
+            dniExtra: eni,
+            airmassRelative: airmass,
+            albedo: array.albedo,
+          },
+          cosAoi,
+          array.transposition,
+        );
+        // Circumsolar follows the beam for shading and IAM (default since v7).
+        const circ = sun.elevationDeg < 2 ? 0 : t.skyCircumsolar;
+        const isoSky = Math.max(0, t.skyDiffuse - t.skyCircumsolar);
+        const direct = t.beam + circ;
+        const globInc = direct + isoSky + t.groundReflected;
+        const directLit = sunVisible ? direct : 0;
+        const skyLit = isoSky * plane.skyVisible;
+        const lit = directLit + skyLit + t.groundReflected;
+        const afterIam =
+          directLit * iamAt(cosAoi, array.iamModel) + skyLit * plane.iamDiffuse + t.groundReflected * plane.iamGround;
+        const geff = afterIam * (1 - soiling);
+        // Irradiations are averages weighted by the plane areas.
+        poa += share * globInc;
+        geffMean += share * geff;
+        L.globInc += (share * globInc) / 1000;
+        L.horizonLoss += (share * (globInc - lit)) / 1000;
+        L.iamLoss += (share * (lit - afterIam)) / 1000;
+        L.soilingLoss += (share * afterIam * soiling) / 1000;
+        L.globEff += (share * geff) / 1000;
+
+        // Steady-state temperature with the one-diode efficiency (2-3 iterations).
+        const tcellFor = (e: number) => cellTemperature(h.tempC, geff, h.windSpeed, { uc: array.uc, uv: array.uv, moduleEff: e });
+        let tcell = tcellFor(moduleEffStc);
+        if (geff > 0.5) {
+          for (let k = 0; k < 2; k++) tcell = tcellFor(moduleMpp(moduleModel, geff, tcell).pMp / (geff * moduleArea));
+        }
+        tcellMean += share * tcell;
+        L.nominal += (geff / 1000) * planeKwp;
+        if (geff <= 0.5) return null;
+
+        const p25 = moduleMpp(moduleModel, geff, 25).pMp * plane.modules;
+        const diode = calcparamsSingleDiode(moduleModel, geff, tcell);
+        const pt = singleDiodeMpp(diode);
+        let p = pt.pMp * plane.modules;
         L.at25C += p25 / 1000;
+        L.irradianceLevel += (geff * planeKwp - p25) / 1000;
         L.thermal += (p25 - p) / 1000;
 
         const apply = (loss: number) => {
-          const lossW = p * Math.min(0.999999, Math.max(0, loss));
+          const lossW = p * Math.min(0.999999, loss); // negative = gain (module quality)
           p -= lossW;
           return lossW / 1000;
         };
-        L.moduleQuality += apply(array.moduleQualityLoss);
         L.lid += apply(array.lidLoss);
+        L.moduleQuality += apply(array.moduleQualityLoss);
         L.mismatch += apply(array.mismatchLoss);
 
-        const vArray = n * pt.vMp;
-        const iArray = strings * pt.iMp;
-        const pBeforeFactors = pt.pMp * modulesTotal;
-        const factor = pBeforeFactors > 0 ? p / pBeforeFactors : 0;
-        const iAfter = iArray * factor;
-        let wLoss = dcWiringLossW(wiring, iAfter);
-        if (wLoss > p) wLoss = p;
-        p -= wLoss;
-        L.dcWiring += wLoss / 1000;
-        pdcInv = p;
+        const factor = pt.pMp > 0 ? p / (pt.pMp * plane.modules) : 0;
+        const iString = pt.iMp * factor;
+        let pString = p / plane.strings;
+        const wLoss = Math.min(pString, dcWiringLossW(plane.wiring, iString));
+        pString -= wLoss;
+        L.dcWiring += (wLoss * plane.strings) / 1000;
+        pdcInv += pString * plane.strings;
+        const r = plane.wiring.resistanceOhm;
+        return {
+          v: Math.max(0, plane.modulesPerString * pt.vMp - r * iString),
+          i: iString,
+          p: pString,
+          currentAt: (v) => {
+            let i = iString;
+            for (let k = 0; k < 4; k++) {
+              const vMod = (v + r * i) / plane.modulesPerString;
+              i = vMod >= pt.vOc ? 0 : Math.max(0, diodeCurrentAtVoltage(diode, vMod, pt.vOc)) * factor;
+            }
+            return i;
+          },
+        };
+      });
 
-        const invRes = runInverter(inverter, layout.inverterCount, {
-          dcVoltageV: vArray,
-          dcCurrentA: iAfter,
-          dcPowerW: pdcInv,
-        });
-        L.invMinPower += invRes.lossMinPowerW / 1000;
-        L.invOverload += invRes.lossOverloadW / 1000;
-        L.invMinVoltage += invRes.lossMinVoltageW / 1000;
-        L.invMaxVoltage += invRes.lossMaxVoltageW / 1000;
-        L.invMaxCurrent += invRes.lossMaxCurrentW / 1000;
-        L.invConversion += invRes.lossConversionW / 1000;
-
-        let pac = invRes.pacW;
-        const acLoss = pac * Math.min(0.999999, Math.max(0, array.acWiringLoss));
-        pac -= acLoss;
-        L.acWiring += acLoss / 1000;
-        const availLoss = pac * (1 - Math.min(1, Math.max(0, array.availability)));
-        pac -= availLoss;
-        L.availability += availLoss / 1000;
-        pGrid = pac;
-        L.grid += pac / 1000;
+      for (const g of groups) {
+        const ops: InverterOperatingPoint[] = [];
+        for (const x of g.inputs) {
+          const st = strings[x.plane];
+          if (st) ops.push({ dcVoltageV: st.v, dcCurrentA: st.i * x.strings, dcPowerW: st.p * x.strings, currentAt: (v) => st.currentAt(v) * x.strings });
+        }
+        if (ops.length === 0) continue;
+        const inv = runInverterInputs(inverter, ops);
+        const k = g.count / 1000;
+        L.invMinPower += inv.lossMinPowerW * k;
+        L.invOverload += inv.lossOverloadW * k;
+        L.invMinVoltage += inv.lossMinVoltageW * k;
+        L.invMaxVoltage += inv.lossMaxVoltageW * k;
+        L.invMaxCurrent += inv.lossMaxCurrentW * k;
+        L.invConversion += inv.lossConversionW * k;
+        pGrid += inv.pacW * g.count;
       }
+      const acLoss = pGrid * Math.min(0.999999, Math.max(0, array.acWiringLoss));
+      pGrid -= acLoss;
+      L.acWiring += acLoss / 1000;
+      const availLoss = pGrid * (1 - Math.min(1, Math.max(0, array.availability)));
+      pGrid -= availLoss;
+      L.availability += availLoss / 1000;
+      L.grid += pGrid / 1000;
     }
 
     m.gridKwh += pGrid / 1000;
     m.poaIrradiationKwhM2 += poa / 1000;
-    m.effectiveIrradiationKwhM2 += geff / 1000;
+    m.effectiveIrradiationKwhM2 += geffMean / 1000;
     hourly[idx] = {
       index: idx,
       month,
       ghi: h.ghi,
       poaWm2: poa,
-      effectiveWm2: geff,
+      effectiveWm2: geffMean,
       tempC: h.tempC,
-      tcellC: tcell,
+      tcellC: tcellMean,
       pdcW: pdcInv,
       pacGridW: pGrid,
     };

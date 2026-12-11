@@ -1,17 +1,17 @@
 /**
- * PVsyst single-diode module model (Sauer et al., IEEE JPV 2015; as in pvlib
- * `calcparams_pvsyst` + `singlediode`).
+ * Single-diode module model (Sauer et al., IEEE JPV 2015; validated against
+ * pvlib's `calcparams_pvsyst` + `singlediode` reference implementation).
  *
- * Datasheet translation (PLAN §4.1):
+ * Datasheet translation:
  *  1. Rsh(STC) = Vmp / (0.2 * (Isc - Imp))
  *  2. Rsh(0)   = 4 * Rsh (crystalline) or 12 * Rsh (most thin film); exponent 5.5
  *  3. For a given Rs, solve IL_ref, I0_ref, gamma_ref through Isc, Voc, MPP
  *  4. Rs is chosen (search) so the relative efficiency at 200 W/m² is −3%
- *     (PVsyst criterion), combined with keeping the STC Pmpp error small;
+ *     (low-light criterion), combined with keeping the STC Pmpp error small;
  *     the achieved values are reported in the fit result.
  *  5. muGamma is adjusted so the 25-45 °C Pmpp slope equals muPmpp.
- *  6. Inconsistent datasheets are rejected (e.g. Vmp/Voc > 84%).
- * Manual Rs / Rsh overrides are supported (PLAN §10 risk response).
+ *  6. Inconsistent datasheets are rejected (e.g. Vmp/Voc > 86%).
+ * Manual Rs / Rsh overrides are supported.
  */
 
 import type { ModuleDatasheet } from '../types';
@@ -38,7 +38,7 @@ export interface FitResult {
   model: ModuleModel;
   /** Datasheet vs fitted-curve deviations at STC (fractions). */
   stcDeviations: { isc: number; voc: number; pmpp: number };
-  /** (eta at 200 W/m², 25 °C) / (eta at 1000 W/m², 25 °C) - 1, fraction. PVsyst target ≈ -3%. */
+  /** (eta at 200 W/m², 25 °C) / (eta at 1000 W/m², 25 °C) - 1, fraction. Low-light target ≈ -3%. */
   relEffAt200: number;
   /** Fitted Pmpp temperature slope 25-45 °C, fraction/K (negative). */
   pmppTempSlope: number;
@@ -48,15 +48,20 @@ export interface FitResult {
 export const RSH_EXP = 5.5;
 
 export function egRefForTechnology(tech: ModuleDatasheet['technology']): number {
-  return tech === 'crystalline' ? 1.121 : 1.5;
+  // "Temperature behaviour" literature values: Si 1.12, CIS 1.03, a-Si 1.7, CdTe 1.5 eV.
+  return tech === 'crystalline' ? 1.12 : tech === 'cis' ? 1.03 : tech === 'aSi' ? 1.7 : 1.5;
 }
 
 export function validateDatasheet(m: ModuleDatasheet): string | null {
   if (!(m.iscA > 0 && m.vocV > 0 && m.impA > 0 && m.vmpV > 0)) return 'Isc, Voc, Imp and Vmp must all be positive.';
   if (m.vmpV >= m.vocV) return 'Vmp must be below Voc.';
   if (m.impA >= m.iscA) return 'Imp must be below Isc.';
-  if (m.vmpV / m.vocV > 0.84)
-    return `Vmp/Voc = ${((100 * m.vmpV) / m.vocV).toFixed(1)}% exceeds 84% — the datasheet values are inconsistent for a single-diode fit. Check Vmp/Voc (half-cut modules: use cells electrically in series).`;
+  // Ratios above 84% used to be advised against; current TOPCon and back-contact
+  // modules reach 84.7% and still fit well. The TOPCon 2.0 generation (e.g. DualSun
+  // Flash 500, 85.8%) fits well too, so the guard is set at 86%: beyond that
+  // the single-diode model cannot reproduce the MPP knee reliably.
+  if (m.vmpV / m.vocV > 0.86)
+    return `Vmp/Voc = ${((100 * m.vmpV) / m.vocV).toFixed(1)}% exceeds 86% — the datasheet values are inconsistent for a single-diode fit. Check Vmp/Voc (half-cut modules: use cells electrically in series).`;
   const ff = (m.vmpV * m.impA) / (m.vocV * m.iscA);
   if (ff < 0.5 || ff > 0.92) return `Fill factor ${(ff * 100).toFixed(1)}% is implausible — check the datasheet values.`;
   if (m.cellsInSeries < 1 || !Number.isFinite(m.cellsInSeries)) return 'Cells in series must be at least 1.';
@@ -72,8 +77,8 @@ export interface FiveParams {
   nNsVth: number;
 }
 
-/** pvlib `_pvsyst_*` translation, identical formulas. */
-export function calcparamsPvsyst(
+/** pvlib single-diode translation, identical formulas. */
+export function calcparamsSingleDiode(
   model: ModuleModel,
   effectiveIrradianceWm2: number,
   tempCellC: number,
@@ -166,7 +171,7 @@ export function singleDiodeMpp(p: FiveParams): MppPoint {
 }
 
 export function moduleMpp(model: ModuleModel, irradianceWm2: number, tempCellC: number): MppPoint {
-  return singleDiodeMpp(calcparamsPvsyst(model, irradianceWm2, tempCellC));
+  return singleDiodeMpp(calcparamsSingleDiode(model, irradianceWm2, tempCellC));
 }
 
 /** Solve IL_ref, I0_ref for given gamma_ref and Rs such that the curve passes through (0,Isc) and (Voc,0) at STC. */
@@ -241,7 +246,7 @@ function gammaForRs(
 
 /**
  * Fit a module model to its datasheet. Throws with a clear message when the
- * datasheet cannot be fitted (PLAN §10: then suggest manual Rs/Rsh).
+ * datasheet cannot be fitted (then suggest manual Rs/Rsh).
  */
 export function fitModule(m: ModuleDatasheet): FitResult {
   const invalid = validateDatasheet(m);
@@ -249,8 +254,8 @@ export function fitModule(m: ModuleDatasheet): FitResult {
 
   const alphaSc = (m.muIscPctPerK / 100) * m.iscA;
   const rShRefFitted = m.vmpV / (0.2 * (m.iscA - m.impA));
-  const rShRef = m.overrideRshRefOhm && m.overrideRshRefOhm > 0 ? m.overrideRshRefOhm : rShRefFitted;
-  const rSh0 = (m.technology === 'thinFilm' ? 12 : 4) * rShRef;
+  let rShRef = m.overrideRshRefOhm && m.overrideRshRefOhm > 0 ? m.overrideRshRefOhm : rShRefFitted;
+  const rSh0Ratio = (m.technology === 'crystalline' ? 4 : 12);
   const egRef = egRefForTechnology(m.technology);
   const pTarget = m.vmpV * m.impA;
 
@@ -265,14 +270,14 @@ export function fitModule(m: ModuleDatasheet): FitResult {
       alphaSc,
       rsOhm: rs,
       rShRefOhm: rShRef,
-      rSh0Ohm: rSh0,
+      rSh0Ohm: rSh0Ratio * rShRef,
       rShExp: RSH_EXP,
       cellsInSeries: m.cellsInSeries,
       egRefEv: egRef,
     };
     const mpp = moduleMpp(model, 1000, 25);
     const relPmppError = mpp.pMp / pTarget - 1;
-    // PVsyst criterion (PLAN §4.1 step 4): relative efficiency at 200 W/m² ≈ −3%.
+    // Low-light criterion: relative efficiency at 200 W/m² ≈ −3%.
     const p200 = moduleMpp(model, 200, 25).pMp;
     const relEffAt200 = mpp.pMp > 0 ? (p200 / 200) / (mpp.pMp / 1000) - 1 : 0;
     return { model, relPmppError, relEffAt200, mpp };
@@ -283,7 +288,7 @@ export function fitModule(m: ModuleDatasheet): FitResult {
     best = evalRs(m.overrideRsOhm);
     if (!best) throw new Error('Manual Rs/Rsh values cannot reproduce the datasheet MPP. Adjust Rs or Rsh, or clear the overrides.');
   } else {
-    // Search Rs for the PVsyst criterion: relative efficiency at 200 W/m² of
+    // Search Rs for the low-light criterion: relative efficiency at 200 W/m² of
     // −3%, while keeping the STC Pmpp error small. Score combines both
     // (fractions); coarse scan + pattern refinement.
     const score = (r: NonNullable<ReturnType<typeof evalRs>>) =>
@@ -302,13 +307,32 @@ export function fitModule(m: ModuleDatasheet): FitResult {
         }
       }
     };
-    scan(0, rsUpper, 24);
-    if (!best) throw new Error('Datasheet cannot be fitted with the PVsyst single-diode model. Check Isc/Voc/Imp/Vmp, or set manual Rs and Rsh.');
-    let span = rsUpper / 12;
-    for (let round = 0; round < 4; round++) {
-      scan(Math.max(0, bestRs - span), bestRs + span, 16);
-      span /= 4;
+    // Default procedure: adjust Rs at the default Rsh; when the −3%
+    // target is out of reach, raise Rsh (up to 4x). The last resort, a
+    // slight increase of Voc, is not applied here.
+    const rshFactors = m.overrideRshRefOhm ? [1] : [1, 1.5, 2, 3, 4];
+    let bestOverall: ReturnType<typeof evalRs> = null;
+    let bestOverallScore = Infinity;
+    for (const factor of rshFactors) {
+      rShRef = factor * (m.overrideRshRefOhm && m.overrideRshRefOhm > 0 ? m.overrideRshRefOhm : rShRefFitted);
+      best = null;
+      bestScore = Infinity;
+      bestRs = 0;
+      scan(0, rsUpper, 24);
+      if (!best) continue;
+      let span = rsUpper / 12;
+      for (let round = 0; round < 4; round++) {
+        scan(Math.max(0, bestRs - span), bestRs + span, 16);
+        span /= 4;
+      }
+      if (bestScore < bestOverallScore) {
+        bestOverallScore = bestScore;
+        bestOverall = best;
+      }
+      if (Math.abs((best as NonNullable<ReturnType<typeof evalRs>>).relEffAt200 + 0.03) < 0.003) break;
     }
+    best = bestOverall;
+    if (!best) throw new Error('Datasheet cannot be fitted with the single-diode model. Check Isc/Voc/Imp/Vmp, or set manual Rs and Rsh.');
   }
   if (!best) throw new Error('Datasheet cannot be fitted (no feasible gamma/Rs).');
   if (Math.abs(best.relPmppError) > 0.01 && !m.overrideRsOhm)
@@ -320,7 +344,7 @@ export function fitModule(m: ModuleDatasheet): FitResult {
   if (Math.abs(best.relPmppError) > 0.001)
     warnings.push(`Fitted Pmpp deviates ${(best.relPmppError * 100).toFixed(2)}% from the datasheet (target 0.1%).`);
   if (Math.abs(best.relEffAt200 + 0.03) > 0.03)
-    warnings.push(`Relative efficiency at 200 W/m² is ${(best.relEffAt200 * 100).toFixed(1)}% (PVsyst design point −3%).`);
+    warnings.push(`Relative efficiency at 200 W/m² is ${(best.relEffAt200 * 100).toFixed(1)}% (low-light design point −3%).`);
   if (m.overrideRshRefOhm) warnings.push('Using manual Rsh override.');
   if (m.overrideRsOhm !== undefined && m.overrideRsOhm >= 0) warnings.push('Using manual Rs override.');
 

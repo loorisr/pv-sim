@@ -1,5 +1,5 @@
 /**
- * Open-Meteo ERA5 download (PLAN §3.1-3.2).
+ * Open-Meteo ERA5 download.
  * - Dataset `era5_seamless` for every year (single source; the default
  *   "best match" changes model in 2017).
  * - Requests in UTC (`timezone=GMT`), one chunk per year plus one day each side.
@@ -9,7 +9,7 @@
  */
 import type { SourceHour } from '../types';
 import { lastCompleteYears } from './timeconv';
-import { sunPosition } from '../physics/sun';
+import { extraterrestrialIrradiance, sunForInterval } from '../physics/sun';
 
 export const ERA5_MODEL = 'era5_seamless';
 export const FREE_ARCHIVE_URL = 'https://archive-api.open-meteo.com/v1/archive';
@@ -72,7 +72,7 @@ const num = (v: number | null | undefined, fallback = 0): number =>
  * irradiance as given (preceding-hour mean), temperature/dew/wind averaged
  * over t-1h and t. Missing values are carried as 0 for irradiance and are
  * replaced by the previous value for temperatures — era5_seamless is
- * expected to have none (PLAN [verify]).
+ * expected to have none (spot-checked for Paris; still to verify elsewhere).
  *
  * IMPORTANT (verified against the live API): Open-Meteo/ERA5
  * `direct_radiation` is the beam component on the *horizontal* plane
@@ -108,9 +108,9 @@ export function convertOpenMeteoHourly(
     const directHorizontal = Math.max(0, num(h.direct_radiation?.[i]));
     let dni = directHorizontal;
     if (site && directHorizontal > 0) {
-      const pos = sunPosition(t - 1800000, site.latDeg, site.lonDeg);
+      const pos = sunForInterval(t - 3600000, t, site.latDeg, site.lonDeg);
       const sinEl = pos.elevationDeg > 0 ? Math.sin((pos.elevationDeg * Math.PI) / 180) : 0;
-      dni = sinEl > 0.005 ? directHorizontal / sinEl : 0;
+      dni = sinEl > 0.005 ? Math.min(extraterrestrialIrradiance(t), directHorizontal / sinEl) : 0;
     }
     out.push({
       endUtcMs: t,
@@ -134,15 +134,38 @@ export interface FetchProgress {
   doneYears: number;
   totalYears: number;
   year: number;
+  /** Seconds left before retrying, while waiting for the request limit. */
+  waitSeconds?: number;
 }
 
 type FetchFn = typeof fetch;
 
+const MAX_WAITS = 5;
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(id);
+      reject(new DOMException('Cancelled', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      reject(new DOMException('Cancelled', 'AbortError'));
+      return;
+    }
+    const id = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Download `years` (default: last 20 complete) in yearly chunks, one day of
- * padding on each side, merged and de-duplicated by timestamp.
- * With a free quota error (429) the message includes Open-Meteo's waiting
- * hint when present and suggests the PVGIS upload alternative.
+ * padding on each side, merged and de-duplicated by timestamp. Each year is
+ * handed to `saveYear` and taken from `loadYear` when available, so an
+ * interrupted download resumes where it stopped. The per-minute request limit
+ * is waited out; hourly and daily limits are reported.
  */
 export async function fetchOpenMeteoYears(
   latDeg: number,
@@ -152,42 +175,74 @@ export async function fetchOpenMeteoYears(
     years?: number[];
     fetchFn?: FetchFn;
     onProgress?: (p: FetchProgress) => void;
+    loadYear?: (year: number) => Promise<SourceHour[] | null>;
+    saveYear?: (year: number, hours: SourceHour[]) => Promise<void>;
+    signal?: AbortSignal;
+    /** Wait one second (replaced in tests). */
+    tick?: () => Promise<void>;
   } = {},
 ): Promise<SourceHour[]> {
   const fetchFn = opts.fetchFn ?? fetch;
   const apiKey = opts.apiKey ?? null;
   const years = opts.years ?? lastCompleteYears();
+  const tick = opts.tick ?? (() => delay(1000, opts.signal));
   const byTime = new Map<number, SourceHour>();
-  for (let yi = 0; yi < years.length; yi++) {
-    const year = years[yi]!;
+
+  const fetchYear = async (year: number, yi: number): Promise<SourceHour[]> => {
     const startMs = Date.UTC(year, 0, 1) - 86400000;
     const endMs = Date.UTC(year, 11, 31) + 86400000;
     const url = buildArchiveRequestUrl(latDeg, lonDeg, isoDateUTC(startMs), isoDateUTC(endMs), apiKey);
-    opts.onProgress?.({ doneYears: yi, totalYears: years.length, year });
-    let res: Response;
-    try {
-      res = await fetchFn(url);
-    } catch (e) {
-      throw new Error(sanitizeErrorMessage(`Network error while downloading ${year} from Open-Meteo: ${String(e)}`, apiKey));
-    }
-    if (!res.ok) {
+    const progress = { doneYears: yi, totalYears: years.length, year };
+    const pause = async (seconds: number) => {
+      for (let s = seconds; s > 0; s--) {
+        opts.onProgress?.({ ...progress, waitSeconds: s });
+        await tick();
+      }
+      opts.onProgress?.(progress);
+    };
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await fetchFn(url, opts.signal ? { signal: opts.signal } : undefined);
+      } catch (e) {
+        if (opts.signal?.aborted) throw e;
+        if (attempt < 2) {
+          await pause(5);
+          continue;
+        }
+        throw new Error(sanitizeErrorMessage(`Network error while downloading ${year} from Open-Meteo: ${String(e)}. The years already received are kept; fetch again to resume.`, apiKey));
+      }
+      if (res.ok) {
+        const payload = (await res.json()) as OpenMeteoPayload;
+        if (!payload.hourly?.time?.length) throw new Error(`Open-Meteo returned no hourly data for ${year}.`);
+        return convertOpenMeteoHourly(payload, { latDeg, lonDeg });
+      }
       let reason = '';
       try {
         const body = (await res.json()) as { reason?: string; error?: string };
-        reason = body.reason ?? body.error ?? '';
+        reason = String(body.reason ?? body.error ?? '');
       } catch {
-        reason = await res.text().catch(() => '');
+        /* no JSON body */
       }
-      let hint = '';
-      if (res.status === 429 || /quota|limit/i.test(reason)) {
-        const wait = reason.match(/(wait|retry)[^0-9]*(\d+)\s*(second|minute|hour)?/i);
-        hint = ` Open-Meteo quota reached${wait ? ` — retry after about ${wait[2]} ${wait[3] ?? 'seconds'}` : ''}. Wait and retry, or upload a PVGIS TMY instead (Site screen).`;
+      if (res.status === 429 && !/hourly|daily|monthly|tomorrow/i.test(reason) && attempt < MAX_WAITS) {
+        await pause(61);
+        continue;
       }
-      throw new Error(sanitizeErrorMessage(`Open-Meteo request for ${year} failed (HTTP ${res.status})${reason ? `: ${reason}` : ''}.${hint}`, apiKey));
+      const hint = res.status === 429 ? ' The years already received are kept: fetch again later to resume, or upload a PVGIS TMY instead.' : '';
+      throw new Error(sanitizeErrorMessage(`Open-Meteo request for ${year} failed (HTTP ${res.status})${reason ? `: ${reason}` : '.'}${hint}`, apiKey));
     }
-    const payload = (await res.json()) as OpenMeteoPayload;
-    if (!payload.hourly?.time?.length) throw new Error(`Open-Meteo returned no hourly data for ${year}.`);
-    for (const hour of convertOpenMeteoHourly(payload, { latDeg, lonDeg })) byTime.set(hour.endUtcMs, hour);
+  };
+
+  for (let yi = 0; yi < years.length; yi++) {
+    const year = years[yi]!;
+    if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    opts.onProgress?.({ doneYears: yi, totalYears: years.length, year });
+    let hours = (await opts.loadYear?.(year)) ?? null;
+    if (!hours) {
+      hours = await fetchYear(year, yi);
+      await opts.saveYear?.(year, hours);
+    }
+    for (const hour of hours) byTime.set(hour.endUtcMs, hour);
   }
   opts.onProgress?.({ doneYears: years.length, totalYears: years.length, year: years[years.length - 1]! });
   return [...byTime.values()].sort((a, b) => a.endUtcMs - b.endUtcMs);

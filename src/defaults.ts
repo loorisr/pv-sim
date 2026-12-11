@@ -1,4 +1,4 @@
-import type { InverterDatasheet, ModuleDatasheet, Project } from './types';
+import type { InverterDatasheet, ModuleDatasheet, Project, SelfUseConfig } from './types';
 import { MOUNTING_UC } from './types';
 
 export const DEFAULT_MODULE: ModuleDatasheet = {
@@ -32,6 +32,39 @@ export const DEFAULT_INVERTER: InverterDatasheet = {
   minPowerW: 15,
 };
 
+/** Prices: France, residential, late 2026 (sources in docs/MODEL_REFERENCE.md). All editable. */
+export function defaultSelfUse(): SelfUseConfig {
+  return {
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    profile: 'household',
+    annualKwh: 4000,
+    heatingKwh: 0,
+    // SOC thresholds: industry defaults. Efficiencies, life and fade: assumptions.
+    battery: { capacityKwh: 0, powerKw: 2.5, minSoc: 0.2, maxSoc: 0.95, chargeEff: 0.95, dischargeEff: 0.95, lifeYears: 15, fadePerYear: 0.02 },
+    economics: {
+      currency: '€',
+      pvCostPerKwp: 2000,
+      batteryCostPerKwh: 800,
+      grant: 0,
+      runningCostPerKwp: 15,
+      inverterCostPerKw: 200,
+      inverterLifeYears: 12,
+      tariff: 'flat',
+      buyPrice: 0.2,
+      offPeakPrice: 0.159,
+      offPeakStart: 22,
+      offPeakEnd: 6,
+      buyPriceGrowth: 0.02,
+      exportPrice: 0.011,
+      exportPriceGrowth: 0.02,
+      years: 20,
+      discountRate: 0.03,
+      inflation: 0.02,
+      degradation: 0.005,
+    },
+  };
+}
+
 export function defaultProject(): Project {
   return {
     version: 1,
@@ -53,23 +86,15 @@ export function defaultProject(): Project {
       dcWiringLossAtStc: 0.015,
       acWiringLoss: 0.01,
       availability: 0.99,
-      iamBeamB0: 0.05,
-      iamDiffuse: 0.95,
-      iamAlbedo: 0.9,
+      iamModel: 'fresnelGlass',
       horizon: [],
+      extraPlanes: [],
     },
     module: { ...DEFAULT_MODULE },
     inverter: { ...DEFAULT_INVERTER },
-    layout: { modulesPerString: 14, totalStrings: 4, inverterCount: 1 },
+    layout: { modulesPerString: 14, totalStrings: 2, inverterCount: 1 },
     iscSafetyFactor: 1,
     overloadLossThresholdPct: 3,
+    selfUse: defaultSelfUse(),
   };
 }
-
-export const TEST_SITES = [
-  { name: 'Paris, France', latDeg: 48.8566, lonDeg: 2.3522 },
-  { name: 'Nairobi, Kenya', latDeg: -1.2921, lonDeg: 36.8219 },
-  { name: 'Sydney, Australia', latDeg: -33.8688, lonDeg: 151.2093 },
-  { name: 'Tromsø, Norway', latDeg: 69.6492, lonDeg: 18.9553 },
-  { name: 'Suva, Fiji', latDeg: -18.1248, lonDeg: 178.4501 },
-];

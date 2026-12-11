@@ -1,13 +1,17 @@
 /**
- * Inverter model (PLAN §4.2 / §4.3).
- * Efficiency curve: a parabola through (pOpt, etaMax) and (0.2, etaEuro),
- * p = Pdc / PdcNominal with PdcNominal = PacNom / etaMax, pOpt = 0.5.
- *   eta(p) = etaMax - k (p - 0.5)^2,  k = (etaMax - etaEuro) / 0.3^2
- * This is a transparent approximation from the two datasheet efficiencies;
- * the curve is editable only through those two inputs.
- * Limits are applied in PVsyst order and losses are reported by cause:
- * max voltage, min voltage (incl. reduced power below the full-power
- * voltage), max current, overload (AC power), minimum power, conversion.
+ * Grid inverter model ("Inverter model: efficiency" and
+ * "Inverter Operating Limits" of the reference documentation).
+ *
+ * Efficiency curve built from the maximum and Euro efficiencies: output =
+ * input − threshold consumption − proportional loss − resistive loss (R·I²):
+ *   eta(p) = 1 − c0/p − c1 − c2·p,  p = Pdc / PdcNom
+ * with the maximum at p = 0.6 (=> c2 = c0/0.36) and the Euro-weighted
+ * average equal to etaEuro. The reference tool fixes the resistive share with
+ * its own "normalized resistance factor", in undocumented units; placing the
+ * maximum at 60% of Pnom is the published condition used here instead.
+ *
+ * Limits: the inverter moves the operating point along the array I/V curve
+ * to the limit; the power difference from the MPP is the loss of that cause.
  */
 import type { InverterDatasheet } from '../types';
 
@@ -25,109 +29,125 @@ export interface InverterResult {
   efficiency: number;
 }
 
+/** Euro-efficiency weights: [load fraction, weight]. */
+export const EURO_WEIGHTS: [number, number][] = [
+  [0.05, 0.03], [0.1, 0.06], [0.2, 0.13], [0.3, 0.1], [0.5, 0.48], [1, 0.2],
+];
+const P_MAX_EFF = 0.6;
+const lossShape = (p: number) => 1 / p + p / (P_MAX_EFF * P_MAX_EFF);
+const EURO_SHAPE = EURO_WEIGHTS.reduce((s, [p, w]) => s + w * lossShape(p), 0);
+
 export function inverterEfficiency(pRelative: number, etaMax: number, etaEuro: number): number {
   if (pRelative <= 0) return 0;
-  const pOpt = 0.5;
-  const k = etaMax > etaEuro ? (etaMax - etaEuro) / 0.09 : 0;
-  const eta = etaMax - k * (pRelative - pOpt) ** 2;
-  // At very low load efficiency falls to zero at p=0 in this curve only if
-  // etaEuro is much lower; clamp to [0, etaMax] regardless.
+  const c0 = Math.max(0, etaMax - etaEuro) / (EURO_SHAPE - lossShape(P_MAX_EFF));
+  const eta = etaMax - c0 * (lossShape(pRelative) - lossShape(P_MAX_EFF));
   return Math.min(etaMax, Math.max(0, eta));
 }
 
 export interface InverterOperatingPoint {
+  /** Array MPP at the inverter input (after DC losses). */
   dcVoltageV: number;
   dcCurrentA: number;
   dcPowerW: number;
+  /** Array current at a given inverter input voltage, for clipping along the I/V curve.
+   *  Without it, power outside the MPPT window counts as entirely lost. */
+  currentAt?: (voltageV: number) => number;
 }
 
-/**
- * @param inv datasheet (per-inverter values)
- * @param count number of inverters in parallel
- * @param op array operating point at inverter input (after DC losses)
- */
+/** `count` inverters seen as one, with a single pooled input (all MPPTs alike). */
 export function runInverter(inv: InverterDatasheet, count: number, op: InverterOperatingPoint): InverterResult {
-  const zero: InverterResult = {
-    pacW: 0,
-    lossMinPowerW: 0,
-    lossOverloadW: 0,
-    lossMinVoltageW: 0,
-    lossMaxVoltageW: 0,
-    lossMaxCurrentW: 0,
-    lossConversionW: 0,
-    efficiency: 0,
+  return runInverterInputs(
+    {
+      ...inv,
+      pacNomW: inv.pacNomW * count,
+      minPowerW: inv.minPowerW * count,
+      maxOperatingCurrentPerMpptA: inv.maxOperatingCurrentPerMpptA * inv.mpptCount * count,
+    },
+    [op],
+  );
+}
+
+/** One inverter with independent MPPT inputs. Voltage and current limits apply per
+ *  input; threshold, overload and efficiency to the total. */
+export function runInverterInputs(inv: InverterDatasheet, ops: InverterOperatingPoint[]): InverterResult {
+  const res: InverterResult = {
+    pacW: 0, lossMinPowerW: 0, lossOverloadW: 0, lossMinVoltageW: 0,
+    lossMaxVoltageW: 0, lossMaxCurrentW: 0, lossConversionW: 0, efficiency: 0,
   };
-  const { dcPowerW: pIn, dcVoltageV: v, dcCurrentA: i } = op;
-  if (pIn <= 0 || v <= 0) return zero;
+  const pdcNom = inv.pacNomW / Math.max(inv.etaMax, 1e-9);
+  const vMax = Math.min(inv.mpptMaxV, inv.maxDcVoltageV);
 
-  const pacNomTotal = inv.pacNomW * count;
-  const pdcNomTotal = pacNomTotal / Math.max(inv.etaMax, 1e-9);
-  const minPowerTotal = inv.minPowerW * count;
-
-  // Maximum voltage.
-  if (v > inv.maxDcVoltageV || v > inv.mpptMaxV) {
-    return { ...zero, lossMaxVoltageW: pIn };
+  // 1. MPPT voltage window: hold each input at the window edge.
+  const inputs: { p: number; v: number; i: number; currentAt: ((v: number) => number) | undefined }[] = [];
+  for (const op of ops) {
+    let { dcPowerW: p, dcVoltageV: v, dcCurrentA: i } = op;
+    if (p <= 0 || v <= 0) continue;
+    if (v < inv.mpptMinV || v > vMax) {
+      const below = v < inv.mpptMinV;
+      v = below ? inv.mpptMinV : vMax;
+      i = op.currentAt ? Math.max(0, op.currentAt(v)) : 0;
+      const clipped = Math.min(p, v * i);
+      if (below) res.lossMinVoltageW += p - clipped;
+      else res.lossMaxVoltageW += p - clipped;
+      p = clipped;
+    }
+    if (p > 0) inputs.push({ p, v, i, currentAt: op.currentAt });
   }
-  // Minimum MPPT voltage.
-  if (v < inv.mpptMinV) {
-    return { ...zero, lossMinVoltageW: pIn };
-  }
-  if (pIn < minPowerTotal) {
-    return { ...zero, lossMinPowerW: pIn };
-  }
+  let p = inputs.reduce((s, x) => s + x.p, 0);
 
-  let lossMinVoltageW = 0;
-  let lossMaxCurrentW = 0;
-  let pCapped = pIn;
-
-  // Below the full-power voltage, available DC power scales down with voltage.
-  if (v < inv.fullPowerVoltageV && inv.fullPowerVoltageV > 0) {
-    const pAllowed = Math.min(pIn, pdcNomTotal * (v / inv.fullPowerVoltageV));
-    lossMinVoltageW = pIn - pAllowed;
-    pCapped = pAllowed;
+  // 2. Threshold.
+  if (p < inv.minPowerW || p <= 0) {
+    res.lossMinPowerW = p;
+    return res;
   }
 
-  // Current limit.
-  const iLimitTotal = inv.maxOperatingCurrentPerMpptA * inv.mpptCount * count;
-  if (i > iLimitTotal && v > 0) {
-    const pAllowedCurrent = Math.min(pCapped, v * iLimitTotal);
-    lossMaxCurrentW = pCapped - pAllowedCurrent;
-    pCapped = pAllowedCurrent;
+  // 3. Input current limits: per MPPT, and PnomDC / VminPNom for the whole
+  // inverter. Moving up the I/V curve; masked by the overload loss when the
+  // limits still allow Pnom.
+  const iTotal = inputs.reduce((s, x) => s + x.i, 0);
+  const scale = inv.fullPowerVoltageV > 0 ? Math.min(1, pdcNom / inv.fullPowerVoltageV / iTotal) : 1;
+  let pCurrentLimited = 0;
+  for (const x of inputs) {
+    const iLimit = Math.min(inv.maxOperatingCurrentPerMpptA, x.i * scale);
+    if (x.i <= iLimit) {
+      pCurrentLimited += x.p;
+      continue;
+    }
+    let v = x.v;
+    if (x.currentAt) {
+      let lo = v;
+      let hi = vMax;
+      if (x.currentAt(hi) > iLimit) lo = hi;
+      for (let k = 0; k < 30; k++) {
+        const m = (lo + hi) / 2;
+        if (x.currentAt(m) > iLimit) lo = m;
+        else hi = m;
+      }
+      v = hi;
+    }
+    pCurrentLimited += Math.min(x.p, v * iLimit);
   }
 
-  if (pCapped < minPowerTotal) {
-    // Caps pushed us below start-up power: attribute the remainder to min power? Keep
-    // the earlier causes and count the rest as conversion-side min-power loss.
-    return {
-      ...zero,
-      lossMinVoltageW,
-      lossMaxCurrentW,
-      lossMinPowerW: pCapped,
-    };
+  // 4. Overload: DC power whose conversion gives PacNom.
+  const effAt = (q: number) => inverterEfficiency(q / pdcNom, inv.etaMax, inv.etaEuro);
+  let pAfterOverload = p;
+  if (p * effAt(Math.min(p, pdcNom)) > inv.pacNomW) {
+    let pdcAtNom = pdcNom;
+    for (let k = 0; k < 6; k++) pdcAtNom = inv.pacNomW / Math.max(effAt(pdcAtNom), 1e-9);
+    pAfterOverload = Math.min(p, pdcAtNom);
+  }
+  res.lossOverloadW = p - pAfterOverload;
+  p = pAfterOverload;
+  if (pCurrentLimited < p) {
+    res.lossMaxCurrentW = p - pCurrentLimited;
+    p = pCurrentLimited;
   }
 
-  const eta = inverterEfficiency(pCapped / pdcNomTotal, inv.etaMax, inv.etaEuro);
-  let pac = pCapped * eta;
-  let lossOverloadW = 0;
-  if (pac > pacNomTotal) {
-    // Excess DC that cannot be converted at nominal AC power.
-    const pdcAtNom = pacNomTotal / Math.max(eta, 1e-9);
-    lossOverloadW = Math.max(0, pCapped - pdcAtNom);
-    pCapped = pdcAtNom;
-    pac = pacNomTotal;
-  }
-  const lossConversionW = Math.max(0, pCapped - pac);
-
-  return {
-    pacW: pac,
-    lossMinPowerW: 0,
-    lossOverloadW,
-    lossMinVoltageW,
-    lossMaxVoltageW: 0,
-    lossMaxCurrentW,
-    lossConversionW,
-    efficiency: pCapped > 0 ? pac / pCapped : 0,
-  };
+  // 5. Conversion.
+  res.pacW = Math.min(inv.pacNomW, p * effAt(p));
+  res.lossConversionW = p - res.pacW;
+  res.efficiency = p > 0 ? res.pacW / p : 0;
+  return res;
 }
 
 /** DC nominal power (input) corresponding to the AC nominal rating of one inverter. */

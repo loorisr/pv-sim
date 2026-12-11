@@ -55,15 +55,12 @@ export async function storePut(store: StoreName, value: { key: string } & Record
     memory.get(store)!.set(value.key, value);
     return;
   }
-  await new Promise<void>((resolve) => {
-    try {
-      const t = db.transaction(store, 'readwrite');
-      t.objectStore(store).put(value);
-      t.oncomplete = () => resolve();
-      t.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
+  await new Promise<void>((resolve, reject) => {
+    const t = db.transaction(store, 'readwrite');
+    t.oncomplete = () => resolve();
+    // Covers request errors and a full disk quota alike.
+    t.onabort = () => reject(new Error(`browser storage refused the data (${t.error?.name ?? 'unknown error'})`));
+    t.objectStore(store).put(value);
   });
 }
 

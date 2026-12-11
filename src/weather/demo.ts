@@ -1,12 +1,12 @@
 /**
- * Synthetic demo weather (not in PLAN §3; a labelled fallback when the
+ * Synthetic demo weather (not in the original scope; a labelled fallback when the
  * Open-Meteo quota is exhausted and no PVGIS file is at hand).
  * Clear-sky-diurnal model with seeded pseudo-random cloudiness. The result
  * is a direct TMY (8760 h). It is plausible-shaped only — do not size a real
  * installation from it.
  */
 import type { SourceHour } from '../types';
-import { sunPosition } from '../physics/sun';
+import { sunForInterval, sunPosition } from '../physics/sun';
 import { standardOffsetHours, tmySlotMidpointUtcMs } from './timeconv';
 
 function mulberry32(seed: number): () => number {
@@ -41,7 +41,7 @@ export function generateDemoSource(latDeg: number, lonDeg: number, seed = 202406
     for (let hour = 0; hour < 24; hour++) {
       const idx = day * 24 + hour;
       const endUtcMs = Date.UTC(2023, 0, 1) + (idx + 1) * 3600000 - offset * 3600000;
-      const pos = sunPosition(endUtcMs - 1800000, latDeg, lonDeg);
+      const pos = sunForInterval(endUtcMs - 3600000, endUtcMs, latDeg, lonDeg);
       const sinEl = pos.elevationDeg > 0 ? Math.sin((pos.elevationDeg * Math.PI) / 180) : 0;
       const clearGhi = sinEl > 0 ? 1050 * Math.pow(sinEl, 1.25) : 0;
       const hourlyNoise = 0.85 + rnd() * 0.3;

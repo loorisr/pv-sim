@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
+import { INVERTER_CATALOG, MODULE_CATALOG, catalogName, isMicroinverter } from '../../equipment/catalog';
+import type { CatalogEntry } from '../../equipment/catalog';
 import type { InverterDatasheet, ModuleDatasheet } from '../../types';
 import { modulePnomWp } from '../../types';
-import { calcparamsPvsyst, diodeCurrentAtVoltage } from '../../physics/module';
+import { calcparamsSingleDiode, diodeCurrentAtVoltage } from '../../physics/module';
 import type { FitResult } from '../../physics/module';
 import { ErrorBox, Notice, NumField, Section, SelectField, TextField, fmt } from '../fields';
 
@@ -24,7 +26,7 @@ function IvCurve({ fit, module }: { fit: FitResult | null; module: ModuleDatashe
     const x = (v: number) => padL + (v / vMax) * (W - padL - padR);
     const y = (i: number) => H - padB - (i / iMax) * (H - padT - padB);
     const paths = conditions.map((c) => {
-      const p = calcparamsPvsyst(fit.model, c.G, c.T);
+      const p = calcparamsSingleDiode(fit.model, c.G, c.T);
       const pts: string[] = [];
       for (let k = 0; k <= 60; k++) {
         const v = (k / 60) * vMax;
@@ -64,11 +66,27 @@ function IvCurve({ fit, module }: { fit: FitResult | null; module: ModuleDatashe
   );
 }
 
+function CatalogPicker<T extends { name: string }>(props: { label: string; catalog: CatalogEntry<T>[]; value: T; onPick: (item: T) => void }) {
+  return (
+    <SelectField
+      label={props.label}
+      value={catalogName(props.catalog, props.value)}
+      onChange={(name) => {
+        const entry = props.catalog.find((e) => e.item.name === name);
+        if (entry) props.onPick({ ...entry.item });
+      }}
+      options={[{ value: '', label: 'Custom values' }, ...props.catalog.map((e) => ({ value: e.item.name, label: e.item.name, group: e.group }))]}
+    />
+  );
+}
+
 export function EquipmentScreen(props: {
   module: ModuleDatasheet;
   onModule: (m: ModuleDatasheet) => void;
   inverter: InverterDatasheet;
   onInverter: (i: InverterDatasheet) => void;
+  /** Inverter chosen in the catalogue: the layout follows. */
+  onPickInverter: (i: InverterDatasheet) => void;
   fit: FitResult | null;
   fitError: string | null;
 }) {
@@ -81,7 +99,8 @@ export function EquipmentScreen(props: {
 
   return (
     <div className="screen">
-      <Section title="3 · Module (datasheet values)">
+      <Section title="Module (datasheet values)">
+        <CatalogPicker label="Choose a model" catalog={MODULE_CATALOG} value={m} onPick={props.onModule} />
         <TextField label="Module name" value={m.name} onChange={(v) => setM({ name: v })} />
         <div className="grid3">
           <NumField label="Isc" suffix="A at STC" value={m.iscA} onChange={(v) => setM({ iscA: v })} step={0.01} />
@@ -94,8 +113,11 @@ export function EquipmentScreen(props: {
             value={m.technology}
             onChange={(v) => setM({ technology: v })}
             options={[
-              { value: 'crystalline', label: 'Crystalline (Rsh(0) = 4·Rsh)' },
-              { value: 'thinFilm', label: 'Thin film (Rsh(0) = 12·Rsh)' },
+              { value: 'crystalline', label: 'Crystalline silicon' },
+              { value: 'cdte', label: 'CdTe' },
+              { value: 'cis', label: 'CIS / CIGS' },
+              { value: 'aSi', label: 'Amorphous silicon' },
+              ...(m.technology === 'thinFilm' ? [{ value: 'thinFilm' as const, label: 'Thin film (generic)' }] : []),
             ]}
           />
         </div>
@@ -109,7 +131,7 @@ export function EquipmentScreen(props: {
         </div>
         <dl className="kv">
           <dt>Nameplate Pmpp (Vmp·Imp)</dt><dd>{fmt(pnom, 0)} Wp</dd>
-          <dt>Fill factor</dt><dd>{fmt(ff * 100, 1)}% {m.vocV > 0 && m.vmpV / m.vocV > 0.84 ? '— Vmp/Voc above 84%: cannot be fitted' : ''}</dd>
+          <dt>Fill factor</dt><dd>{fmt(ff * 100, 1)}% {m.vocV > 0 && m.vmpV / m.vocV > 0.86 ? '— Vmp/Voc above 86%: cannot be fitted' : ''}</dd>
           <dt>Module area</dt><dd>{fmt(m.widthM * m.lengthM, 2)} m²</dd>
         </dl>
         <ErrorBox message={props.fitError} />
@@ -123,7 +145,7 @@ export function EquipmentScreen(props: {
               <dd>
                 {fmt(props.fit.stcDeviations.isc * 100, 3)}% / {fmt(props.fit.stcDeviations.voc * 100, 3)}% / {fmt(props.fit.stcDeviations.pmpp * 100, 3)}%
               </dd>
-              <dt>Relative efficiency at 200 W/m²</dt><dd>{fmt(props.fit.relEffAt200 * 100, 2)}% (PVsyst design point ≈ −3%)</dd>
+              <dt>Relative efficiency at 200 W/m²</dt><dd>{fmt(props.fit.relEffAt200 * 100, 2)}% (low-light design point ≈ −3%)</dd>
               <dt>Fitted Pmpp temp. slope</dt><dd>{fmt(props.fit.pmppTempSlope * 100, 3)}%/K</dd>
             </dl>
             {props.fit.warnings.map((w, i) => <div className="warn" key={i}>{w}</div>)}
@@ -141,6 +163,8 @@ export function EquipmentScreen(props: {
       </Section>
 
       <Section title="Inverter (datasheet values)">
+        <CatalogPicker label="Choose a model" catalog={INVERTER_CATALOG} value={inv} onPick={props.onPickInverter} />
+        {isMicroinverter(inv) ? <Notice>Microinverter: one module per MPPT input, {inv.mpptCount} per inverter. Choosing one from the list rewires the same modules accordingly (Sizing screen).</Notice> : null}
         <TextField label="Inverter name" value={inv.name} onChange={(v) => setI({ name: v })} />
         <div className="grid3">
           <NumField label="Nominal AC power" suffix="W per inverter" value={inv.pacNomW} onChange={(v) => setI({ pacNomW: v })} />
@@ -153,10 +177,10 @@ export function EquipmentScreen(props: {
           <NumField label="Max short-circuit current / MPPT" suffix="A" value={inv.maxShortCircuitCurrentPerMpptA} onChange={(v) => setI({ maxShortCircuitCurrentPerMpptA: v })} step={0.5} />
           <NumField label="Start-up (minimum) power" suffix="W per inverter" value={inv.minPowerW} onChange={(v) => setI({ minPowerW: v })} />
           <NumField label="η maximum" value={inv.etaMax} onChange={(v) => setI({ etaMax: v })} step={0.001} hint="Fraction, e.g. 0.982." />
-          <NumField label="η Euro" value={inv.etaEuro} onChange={(v) => setI({ etaEuro: v })} step={0.001} hint="Efficiency at 20% load, fraction." />
+          <NumField label="η Euro" value={inv.etaEuro} onChange={(v) => setI({ etaEuro: v })} step={0.001} hint="Euro-weighted average from the datasheet, fraction." />
         </div>
         <p className="hint">
-          Efficiency curve: parabola peaking at ηmax (50% load) and matching ηEuro at 20% load. Inverter losses are reported
+          Efficiency curve: a power threshold plus resistive losses, peaking at ηmax at 60% load and averaging to ηEuro with the Euro weights. Inverter losses are reported
           by cause (minimum power, overload, minimum/maximum voltage, maximum current). Hourly data underestimates clipping.
         </p>
       </Section>

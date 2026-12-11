@@ -1,10 +1,10 @@
 /**
- * TMY quality indicators shown to the user (PLAN §3.4).
+ * TMY quality indicators shown to the user.
  */
 import type { SourceHour, TmyHour } from '../types';
-import { sunPosition } from '../physics/sun';
+import { sunForInterval, sunPosition } from '../physics/sun';
 import { completeLocalYears } from './tmy';
-import { standardOffsetHours, tmySlotMidpointUtcMs } from './timeconv';
+import { HOUR_MS, localStartParts, standardOffsetHours, tmyIndexParts, tmySlotMidpointUtcMs } from './timeconv';
 import type { MonthSelection } from './tmy';
 
 export interface TmyQuality {
@@ -17,9 +17,11 @@ export interface TmyQuality {
   ghiDeviation: number | null;
   /** Annual closure gap |ΣGHI − Σ(DHI + DNI·sinEl)| / ΣGHI. Warn above 2%. */
   closureGap: number | null;
-  /** Lowest temperature with GHI > 10 W/m² in the record (PVsyst Voc-check rule). */
+  /** Lowest temperature with GHI > 10 W/m² in the record (cold-Voc check rule). */
   lowestTempWithLightC: number | null;
   warnings: string[];
+  /** Monthly totals/means, TMY vs long-term (null without a multi-year source). */
+  monthly: { tmyGhi: number[]; longTermGhi: number[] | null; tmyTemp: number[]; longTermTemp: number[] | null };
 }
 
 export const ERA5_RESOLUTION_NOTE =
@@ -31,6 +33,7 @@ export function tmyQuality(
   source: SourceHour[] | null,
   latDeg: number,
   lonDeg: number,
+  timeShiftH = 0,
 ): TmyQuality {
   const warnings: string[] = [];
   const tmyAnnualGhi = tmy.reduce((s, h) => s + h.ghi, 0) / 1000;
@@ -61,7 +64,9 @@ export function tmyQuality(
   for (let i = 0; i < tmy.length; i++) {
     const h = tmy[i]!;
     sumGhi += h.ghi;
-    const pos = sunPosition(tmySlotMidpointUtcMs(i, offset), latDeg, lonDeg);
+    if (h.ghi <= 0) continue;
+    const mid = tmySlotMidpointUtcMs(i, offset);
+    const pos = timeShiftH !== 0 ? sunPosition(mid + timeShiftH * HOUR_MS, latDeg, lonDeg) : sunForInterval(mid - HOUR_MS / 2, mid + HOUR_MS / 2, latDeg, lonDeg);
     const sinEl = pos.elevationDeg > 0 ? Math.sin((pos.elevationDeg * Math.PI) / 180) : 0;
     sumCalc += h.dhi + h.dni * sinEl;
   }
@@ -71,8 +76,27 @@ export function tmyQuality(
     warnings.push(`TMY annual GHI deviates ${(ghiDeviation * 100).toFixed(1)}% from the long-term mean (warn above 2%). Yields from this TMY may be biased.`);
   if (closureGap !== null && closureGap > 0.02)
     warnings.push(`Radiation closure gap is ${(closureGap * 100).toFixed(1)}% (GHI vs DHI + DNI·sin(sun height)); above 2% the components are inconsistent — check the weather source.`);
-  if (lowestTemp !== null)
-    warnings.push(`Lowest temperature with GHI > 10 W/m² is ${lowestTemp.toFixed(1)} °C — proposed for the cold-Voc sizing check (PVsyst rule).`);
+
+  const monthStats = (hs: { month: number; ghi: number; tempC: number }[], years: number) => {
+    const ghi = Array<number>(12).fill(0);
+    const temp = Array<number>(12).fill(0);
+    const n = Array<number>(12).fill(0);
+    for (const h of hs) {
+      ghi[h.month - 1]! += h.ghi / 1000 / years;
+      temp[h.month - 1]! += h.tempC;
+      n[h.month - 1]! += 1;
+    }
+    return { ghi, temp: temp.map((t, i) => (n[i] ? t / n[i]! : 0)) };
+  };
+  const tmyStats = monthStats(tmy.map((h, i) => ({ month: tmyIndexParts(i).month, ghi: h.ghi, tempC: h.tempC })), 1);
+  let longStats: ReturnType<typeof monthStats> | null = null;
+  if (source && longTerm !== null) {
+    const byYear = completeLocalYears(source, lonDeg);
+    const all = [...byYear.values()].flatMap((hs) =>
+      hs.map((h) => ({ month: localStartParts(h.endUtcMs, offset).month, ghi: h.ghi, tempC: h.tempC })),
+    );
+    longStats = monthStats(all, byYear.size);
+  }
 
   return {
     months,
@@ -82,5 +106,6 @@ export function tmyQuality(
     closureGap,
     lowestTempWithLightC: lowestTemp,
     warnings,
+    monthly: { tmyGhi: tmyStats.ghi, longTermGhi: longStats?.ghi ?? null, tmyTemp: tmyStats.temp, longTermTemp: longStats?.temp ?? null },
   };
 }

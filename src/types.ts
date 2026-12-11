@@ -10,7 +10,7 @@ export interface HourlyWeather {
 }
 
 /** One hour of source data. `endUtcMs` is the end instant (UTC) of the
- *  preceding-hour interval for irradiance (Open-Meteo convention, PLAN §3.2). */
+ *  preceding-hour interval for irradiance (Open-Meteo convention). */
 export interface SourceHour extends HourlyWeather {
   endUtcMs: number;
 }
@@ -33,7 +33,18 @@ export const MOUNTING_UC: Record<MountingType, number> = {
   insulatedBack: 15,
 };
 
+export type IamModel = import('./physics/iam').IamModel;
+
 export type TranspositionModel = 'perez' | 'hay' | 'isotropic';
+
+/** An additional orientation, with its own strings (same module type). */
+export interface ExtraPlane {
+  tiltDeg: number;
+  azimuthDeg: number;
+  availableAreaM2: number;
+  modulesPerString: number;
+  strings: number;
+}
 
 export interface ArrayConfig {
   tiltDeg: number;
@@ -55,11 +66,15 @@ export interface ArrayConfig {
   acWiringLoss: number;
   /** Fixed availability factor (0..1), e.g. 0.99. */
   availability: number;
-  iamBeamB0: number;
-  iamDiffuse: number;
-  iamAlbedo: number;
+  /** Fresnel incidence model (normal or anti-reflective glass). */
+  iamModel: IamModel;
   horizon: HorizonPoint[];
+  /** Orientations besides the main one (tiltDeg/azimuthDeg, whose strings are in Layout). */
+  extraPlanes?: ExtraPlane[];
 }
+
+/** 'thinFilm' is the generic value stored by older projects (treated as CdTe). */
+export type ModuleTechnology = 'crystalline' | 'cdte' | 'cis' | 'aSi' | 'thinFilm';
 
 export interface ModuleDatasheet {
   name: string;
@@ -74,11 +89,11 @@ export interface ModuleDatasheet {
   /** dVoc/dT as %/K (negative, e.g. -0.25). Used directly for the cold-Voc check. */
   muVocPctPerK: number;
   cellsInSeries: number;
-  technology: 'crystalline' | 'thinFilm';
+  technology: ModuleTechnology;
   maxSystemVoltageV: number;
   widthM: number;
   lengthM: number;
-  /** Optional manual overrides (PVsyst-style). Empty = fitted. */
+  /** Optional manual overrides (classic style). Empty = fitted. */
   overrideRsOhm?: number;
   overrideRshRefOhm?: number;
 }
@@ -105,7 +120,7 @@ export interface InverterDatasheet {
 
 export interface Layout {
   modulesPerString: number;
-  /** Total strings across all inverters. */
+  /** Strings of the main orientation, across all inverters. */
   totalStrings: number;
   inverterCount: number;
 }
@@ -116,6 +131,60 @@ export interface SiteConfig {
   lonDeg: number;
 }
 
+export interface BatteryConfig {
+  /** Nominal capacity, kWh; 0 = no battery. */
+  capacityKwh: number;
+  /** Maximum charge and discharge power, kW. */
+  powerKw: number;
+  minSoc: number;
+  maxSoc: number;
+  chargeEff: number;
+  dischargeEff: number;
+  lifeYears: number;
+  /** Capacity lost per year, fraction of nominal. */
+  fadePerYear: number;
+}
+
+/** Prices include taxes; rates are fractions per year. */
+export interface EconomicsConfig {
+  currency: string;
+  pvCostPerKwp: number;
+  batteryCostPerKwh: number;
+  grant: number;
+  runningCostPerKwp: number;
+  inverterCostPerKw: number;
+  inverterLifeYears: number;
+  tariff: 'flat' | 'peakOffPeak';
+  /** Purchase price per kWh (peak price with 'peakOffPeak'). */
+  buyPrice: number;
+  offPeakPrice: number;
+  /** Clock hours; the window may cross midnight. */
+  offPeakStart: number;
+  offPeakEnd: number;
+  buyPriceGrowth: number;
+  exportPrice: number;
+  exportPriceGrowth: number;
+  years: number;
+  discountRate: number;
+  inflation: number;
+  degradation: number;
+}
+
+/** Consumption, battery and costs. */
+export interface SelfUseConfig {
+  /** IANA time zone of the consumption, e.g. Europe/Paris. */
+  timeZone: string;
+  profile: 'household' | 'daytime' | 'flat' | 'file';
+  annualKwh: number;
+  /** Electric heating, spread over the cold hours. */
+  heatingKwh: number;
+  /** Measured load: mean power of each UTC hour of a non-leap year, W. */
+  loadUtcW?: number[];
+  loadFileName?: string;
+  battery: BatteryConfig;
+  economics: EconomicsConfig;
+}
+
 export interface Project {
   version: 1;
   name: string;
@@ -124,9 +193,13 @@ export interface Project {
   module: ModuleDatasheet;
   inverter: InverterDatasheet;
   layout: Layout;
-  /** Isc safety factor for sizing checks (1.0 = off, per PLAN §5). */
+  /** Isc safety factor for sizing checks (1.0 = off). */
   iscSafetyFactor: number;
   overloadLossThresholdPct: number;
+  tmyMethod?: import('./weather/tmy').TmyMethod;
+  /** User weights for the 'custom' TMY method. */
+  tmyWeights?: import('./weather/tmy').IndexWeights;
+  selfUse: SelfUseConfig;
 }
 
 export const moduleAreaM2 = (m: ModuleDatasheet): number => m.widthM * m.lengthM;

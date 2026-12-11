@@ -1,9 +1,9 @@
 /**
- * Array and AC losses (PLAN §4 steps 8 and 10).
+ * Array and AC losses.
  * Multiplicative DC-side factors (module quality, LID, mismatch) are applied
  * sequentially in simulate/run.ts so each loss telescopes in the energy balance.
  * DC wiring is resistive: loss = I²R with R fixed by the loss fraction at the
- * STC operating point of the whole array.
+ * STC operating point (per string, hence the same fraction for the whole array).
  */
 
 export interface DcWiring {

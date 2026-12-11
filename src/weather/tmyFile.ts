@@ -30,6 +30,7 @@ export interface TmyFileData {
   warnings: string[];
   months: MonthSelection[];
   hours: TmyHour[];
+  timeShiftH?: number;
 }
 
 /** Shortest exact decimal text (also normalizes -0 to "0"). */
@@ -51,6 +52,7 @@ export function serializeTmyCsv(data: TmyFileData): string {
     .map((m) => `${m.month}=${m.screenedOutYears.join(',')}`)
     .join(';');
   if (screened) lines.push(`# month_screened_out: ${screened}`);
+  if (data.timeShiftH) lines.push(`# time_shift_h: ${data.timeShiftH}`);
   if (data.warnings.length > 0) lines.push(`# warnings: ${data.warnings.join(' | ')}`);
   lines.push('local_time,ghi_wm2,dni_wm2,dhi_wm2,temp_c,dew_point_c,wind_speed_ms');
   for (let i = 0; i < data.hours.length; i++) {
@@ -171,6 +173,7 @@ export function parseTmyCsv(text: string): TmyFileData {
     warnings,
     months,
     hours,
+    timeShiftH: parseFloat(metaValue(comments, 'time_shift_h') ?? '0') || 0,
   };
 }
 

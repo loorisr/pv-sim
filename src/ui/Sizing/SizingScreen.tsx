@@ -1,4 +1,5 @@
-import type { Layout } from '../../types';
+import type { ExtraPlane, Layout } from '../../types';
+import { allocateMppt } from '../../physics/mppt';
 import type { SizingCheck } from '../../sizing/limits';
 import type { SizingTargetKind } from '../../sizing/search';
 import type { SimulationResult } from '../../simulate/run';
@@ -34,6 +35,9 @@ export function CheckList({ checks }: { checks: SizingCheck[] }) {
 }
 
 export function SizingScreen(props: {
+  extraPlanes: ExtraPlane[];
+  onExtraPlanes: (p: ExtraPlane[]) => void;
+  mpptCount: number;
   layout: Layout;
   onLayout: (l: Layout) => void;
   manualChecks: SizingCheck[];
@@ -59,17 +63,41 @@ export function SizingScreen(props: {
   hasFit: boolean;
 }) {
   const l = props.layout;
+  const extra = props.extraPlanes;
+  const setPlane = (k: number, patch: Partial<ExtraPlane>) => props.onExtraPlanes(extra.map((p, i) => (i === k ? { ...p, ...patch } : p)));
+  const allocation = allocateMppt(
+    [{ strings: l.totalStrings, modulesPerString: l.modulesPerString }, ...extra],
+    l.inverterCount,
+    props.mpptCount,
+  );
+  // Identical inverters share one line.
+  const wiring = new Map<string, number>();
+  for (const inputs of allocation ?? []) {
+    const text = inputs.length
+      ? inputs.map((x) => `${x.strings} string${x.strings > 1 ? 's' : ''}${extra.length ? ` (orientation ${x.plane + 1})` : ''}`).join(' | ')
+      : 'no string connected';
+    wiring.set(text, (wiring.get(text) ?? 0) + 1);
+  }
   const set = (patch: Partial<Layout>) => props.onLayout({ ...l, ...patch });
 
   return (
     <div className="screen">
       <ErrorBox message={props.error} />
-      <Section title="4 · Layout and sizing checks">
+      <Section title="Layout and sizing checks">
         <div className="grid3">
-          <NumField label="Modules per string" value={l.modulesPerString} onChange={(v) => set({ modulesPerString: Math.max(1, Math.round(v)) })} step={1} />
-          <NumField label="Strings (total)" value={l.totalStrings} onChange={(v) => set({ totalStrings: Math.max(1, Math.round(v)) })} step={1} />
+          <NumField label={extra.length ? 'Orientation 1: modules per string' : 'Modules per string'} value={l.modulesPerString} onChange={(v) => set({ modulesPerString: Math.max(1, Math.round(v)) })} step={1} />
+          <NumField label={extra.length ? 'Orientation 1: strings' : 'Strings (total)'} value={l.totalStrings} onChange={(v) => set({ totalStrings: Math.max(1, Math.round(v)) })} step={1} />
           <NumField label="Inverters" value={l.inverterCount} onChange={(v) => set({ inverterCount: Math.max(1, Math.round(v)) })} step={1} />
         </div>
+        {extra.map((p, k) => (
+          <div className="grid3" key={k}>
+            <NumField label={`Orientation ${k + 2}: modules per string`} value={p.modulesPerString} onChange={(v) => setPlane(k, { modulesPerString: Math.max(1, Math.round(v)) })} step={1} />
+            <NumField label={`Orientation ${k + 2}: strings`} value={p.strings} onChange={(v) => setPlane(k, { strings: Math.max(0, Math.round(v)) })} step={1} />
+          </div>
+        ))}
+        <p className="hint">
+          MPPT inputs: {[...wiring].map(([text, count]) => `${count > 1 ? `${count} inverters each with ` : l.inverterCount > 1 ? 'one inverter with ' : ''}${text}`).join('; ') || 'not enough inputs for the orientations'}.
+        </p>
         <div className="grid2">
           <NumField label="Isc safety factor" value={props.iscSafetyFactor} onChange={props.onIscSafetyFactor} step={0.05} hint="1.0 = off (default). Set per local rules, e.g. 1.25." />
           <NumField label="Overload-loss warning threshold" suffix="%" value={props.overloadThresholdPct} onChange={props.onOverloadThresholdPct} step={0.5} hint="Of annual grid energy; default 3%." />
@@ -81,7 +109,7 @@ export function SizingScreen(props: {
       <Section title="Search layouts">
         <p className="hint">
           Enumerates every modules-per-string / strings / inverter-count combination passing the blocking checks, keeps the
-          20 closest to the target, simulates each, and ranks them. Results appear here; tick up to 3 to compare in Results.
+          20 closest to the target, simulates each, and ranks them.{extra.length ? ' Only orientation 1 and the inverters vary; the target counts the whole system.' : ''} Results appear here; tick up to 3 to compare in Results.
         </p>
         <div className="grid3">
           <SelectField<SizingTargetKind>
@@ -120,7 +148,7 @@ export function SizingScreen(props: {
               <thead>
                 <tr>
                   <th>Compare (max 3)</th><th>Modules/string</th><th>Strings</th><th>Inverters</th><th>kWp</th><th>Area m²</th>
-                  <th>kWh/year</th><th>Specific yield</th><th>Clipping %</th><th>Checks</th>
+                  <th>kWh/year</th><th>Specific yield</th><th>Clipping %</th><th>Checks</th><th />
                 </tr>
               </thead>
               <tbody>
@@ -147,6 +175,9 @@ export function SizingScreen(props: {
                         <summary>{c.checks.filter((x) => x.pass).length}/{c.checks.length} pass</summary>
                         <CheckList checks={c.checks} />
                       </details>
+                    </td>
+                    <td>
+                      {candidateKey(l) === c.key ? <span className="badge">Current</span> : <button type="button" className="small" onClick={() => props.onLayout(c.layout)}>Use</button>}
                     </td>
                   </tr>
                 ))}

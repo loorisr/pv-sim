@@ -1,5 +1,5 @@
 /**
- * Time conventions (PLAN §3.2), all in one place:
+ * Time conventions, all in one place:
  * - Everything is requested/kept in UTC.
  * - Open-Meteo irradiance at timestamp t is the mean of the preceding hour
  *   (t-1h, t]; the sun position for that slot is evaluated at t-30min.
@@ -67,7 +67,7 @@ export function tmyIndexParts(index: number): { month: number; day: number; hour
   return { month, day: Math.floor(rem / 24) + 1, hour: rem % 24 };
 }
 
-/** Last 20 complete calendar years (PLAN §3.1), e.g. in 2026 -> 2006..2025. */
+/** Last 20 complete calendar years, e.g. in 2026 -> 2006..2025. */
 export function lastCompleteYears(now = new Date(), count = 20): number[] {
   const endYear = now.getUTCFullYear() - 1;
   const startYear = endYear - count + 1;

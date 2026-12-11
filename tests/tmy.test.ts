@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTmy, smoothBoundaries } from '../src/weather/tmy';
+import { METHOD_WEIGHTS, buildTmy, smoothBoundaries } from '../src/weather/tmy';
 import type { SourceHour, TmyHour } from '../src/types';
 
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -71,8 +71,29 @@ describe('TMY generation', () => {
     expect(Math.max(...feb.map((h) => h.ghi))).toBeLessThan(2000);
   });
 
-  it('throws for a single year of data', () => {
-    expect(() => buildTmy(syntheticSource(1, 0), 0)).toThrow(/at least 2 years/);
+  it('requires 10 consecutive complete years (standard rule)', () => {
+    expect(() => buildTmy(syntheticSource(9, 4), 0)).toThrow(/at least 10 consecutive/);
+    const gap = syntheticSource(12, 5).filter((h) => new Date(h.endUtcMs - 3600000).getUTCFullYear() !== 2018);
+    expect(() => buildTmy(gap, 0)).toThrow(/found 6/);
+  });
+
+  it('ISO, Sandia and custom methods run', () => {
+    const src = syntheticSource(11, TARGET);
+    // The run filter may drop the target itself, never push the choice far from it.
+    expect(Math.abs(buildTmy(src, 0, { method: 'sandia' }).months[0]!.year - START - TARGET)).toBeLessThanOrEqual(1);
+    // ISO: the long-term wind mean exceeds the target year's, so a windier year among the best 3 wins.
+    const isoYear = buildTmy(src, 0, { method: 'iso' }).months[0]!.year;
+    expect(isoYear).not.toBe(START + TARGET);
+    expect(Math.abs(isoYear - START - TARGET)).toBeLessThanOrEqual(2);
+    expect(() => buildTmy(src, 0, { method: 'custom', weights: { ...METHOD_WEIGHTS.iso, tMean: 0, ghiTotal: 0, rhMean: 0 } })).toThrow(/weight/);
+    expect(buildTmy(src, 0, { method: 'iso' }).yearsUsed).toHaveLength(11);
+  });
+
+  it('weight tables sum as published', () => {
+    const sum = (w: object) => Object.values(w).reduce((a, b) => a + b, 0);
+    expect(sum(METHOD_WEIGHTS.nsrdb)).toBe(20);
+    expect(sum(METHOD_WEIGHTS.sandia)).toBe(24);
+    expect(sum(METHOD_WEIGHTS.iso)).toBe(3);
   });
 });
 

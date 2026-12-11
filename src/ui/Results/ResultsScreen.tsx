@@ -2,21 +2,19 @@ import type { Project } from '../../types';
 import type { SimulationResult } from '../../simulate/run';
 import type { Layout } from '../../types';
 import { ErrorBox, Notice, Section, fmt, fmtInt } from '../fields';
+import { downloadText } from '../download';
+import { MonthlyBars } from '../charts';
+import type { SelfUseHook } from '../../app/useSelfUse';
+import { selfConsumption, selfSufficiency } from '../../energy/dispatch';
+import { paybackText } from '../SelfUse/SelfUseScreen';
+import { LossDiagram } from './LossDiagram';
+import { VariabilityPanel } from './VariabilityPanel';
+import type { YearlyYields } from './VariabilityPanel';
 
 export interface RunDisplay {
   label: string;
   layout: Layout;
   result: SimulationResult;
-}
-
-function download(filename: string, text: string) {
-  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function hourlyCsv(r: SimulationResult): string {
@@ -35,58 +33,6 @@ function monthlyCsv(r: SimulationResult): string {
   return [head, ...rows].join('\n');
 }
 
-function LossDiagram({ run }: { run: RunDisplay }) {
-  const s = run.result.summary;
-  const rows: { label: string; value: number; kind: 'in' | 'loss' | 'out' }[] = [
-    { label: 'Module output at effective irradiance, 25 °C', value: s.at25C, kind: 'in' },
-    { label: 'Thermal loss', value: -s.thermal, kind: 'loss' },
-    { label: 'Module quality loss', value: -s.moduleQuality, kind: 'loss' },
-    { label: 'LID loss', value: -s.lid, kind: 'loss' },
-    { label: 'Mismatch loss', value: -s.mismatch, kind: 'loss' },
-    { label: 'DC wiring loss', value: -s.dcWiring, kind: 'loss' },
-    { label: 'Inverter: minimum power', value: -s.invMinPower, kind: 'loss' },
-    { label: 'Inverter: overload (clipping)', value: -s.invOverload, kind: 'loss' },
-    { label: 'Inverter: minimum voltage', value: -s.invMinVoltage, kind: 'loss' },
-    { label: 'Inverter: maximum voltage', value: -s.invMaxVoltage, kind: 'loss' },
-    { label: 'Inverter: maximum current', value: -s.invMaxCurrent, kind: 'loss' },
-    { label: 'Inverter: conversion loss', value: -s.invConversion, kind: 'loss' },
-    { label: 'AC wiring loss', value: -s.acWiring, kind: 'loss' },
-    { label: 'Availability loss', value: -s.availability, kind: 'loss' },
-    { label: 'Grid energy injected', value: s.grid, kind: 'out' },
-  ];
-  const max = Math.max(...rows.map((r) => Math.abs(r.value)), 1);
-  return (
-    <table className="table loss-table">
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.label}>
-            <td>{r.label}</td>
-            <td className="num">{fmtInt(r.value)} kWh</td>
-            <td className="barcell">
-              <div className={`bar bar--${r.kind}`} style={{ width: `${(Math.abs(r.value) / max) * 100}%` }} />
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function MonthlyChart({ run }: { run: RunDisplay }) {
-  const max = Math.max(...run.result.monthly.map((m) => m.gridKwh), 1);
-  const names = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
-  return (
-    <div className="monthchart" role="img" aria-label="Monthly grid energy">
-      {run.result.monthly.map((m, i) => (
-        <div key={m.month} className="monthcol" title={`${m.month}: ${fmt(m.gridKwh, 0)} kWh`}>
-          <div className="monthbar" style={{ height: `${Math.max(2, (m.gridKwh / max) * 100)}%` }} />
-          <span>{names[i]}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function ResultsScreen(props: {
   project: Project;
   runs: RunDisplay[];
@@ -98,15 +44,21 @@ export function ResultsScreen(props: {
   hasTmy: boolean;
   hasFit: boolean;
   fitSummary: string | null;
+  yearly: YearlyYields | null;
+  selfUse: SelfUseHook;
+  /** Inputs changed since the results were computed. */
+  stale: boolean;
 }) {
   const { project, runs } = props;
   const onPrint = () => window.print();
+  const eco = props.selfUse.result?.project;
+  const currency = project.selfUse.economics.currency;
 
   return (
     <div className="screen">
       <div className="no-print">
         <ErrorBox message={props.error} />
-        <Section title="5 · Results">
+        <Section title="Simulation">
           {!props.hasTmy ? <Notice>Build or upload a TMY first (Site screen).</Notice> : null}
           {!props.hasFit ? <Notice>Fix the module datasheet (Equipment screen) first.</Notice> : null}
           <div className="row wrap">
@@ -115,10 +67,10 @@ export function ResultsScreen(props: {
             </button>
             {runs.length > 0 ? (
               <>
-                <button type="button" onClick={() => runs.forEach((r, i) => download(`pv-sim-hourly-${i + 1}.csv`, hourlyCsv(r.result)))}>
+                <button type="button" onClick={() => runs.forEach((r, i) => downloadText(`pv-sim-hourly-${i + 1}.csv`, hourlyCsv(r.result)))}>
                   Export hourly CSV
                 </button>
-                <button type="button" onClick={() => runs.forEach((r, i) => download(`pv-sim-monthly-${i + 1}.csv`, monthlyCsv(r.result)))}>
+                <button type="button" onClick={() => runs.forEach((r, i) => downloadText(`pv-sim-monthly-${i + 1}.csv`, monthlyCsv(r.result)))}>
                   Export monthly CSV
                 </button>
                 <button type="button" onClick={onPrint}>Print report</button>
@@ -129,26 +81,49 @@ export function ResultsScreen(props: {
             Runs the manual layout from the Sizing screen plus any layouts ticked for comparison there (max 3).
             Hourly steps underestimate inverter clipping: treat overload losses as lower bounds.
           </p>
+          {props.stale ? <div className="warn">Inputs changed since this simulation. Run it again to update the results.</div> : null}
           {runs.length === 0 ? <Notice>No results yet — press “Run simulation”.</Notice> : null}
         </Section>
 
+        {runs.length > 1 ? (
+          <Section title="Comparison">
+            <div className="tablewrap">
+              <table className="table">
+                <thead><tr><th>Layout</th><th className="num">kWp</th><th className="num">kWh/year</th><th className="num">kWh/kWp</th><th className="num">PR</th><th className="num">Clipping</th></tr></thead>
+                <tbody>
+                  {runs.map((r) => (
+                    <tr key={r.label}>
+                      <td>{r.label}</td>
+                      <td className="num">{fmt(r.result.kwp, 2)}</td>
+                      <td className="num">{fmtInt(r.result.annualGridKwh)}</td>
+                      <td className="num">{fmtInt(r.result.specificYieldKwhPerKwp)}</td>
+                      <td className="num">{fmt(r.result.performanceRatio * 100, 1)}%</td>
+                      <td className="num">{fmt(r.result.overloadPctOfGrid, 2)}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Section>
+        ) : null}
+
         {runs.map((run) => (
           <Section key={run.label} title={`Results — ${run.label}`}>
-            <dl className="kv">
-              <dt>Layout</dt>
-              <dd>{run.layout.modulesPerString} modules/string × {run.layout.totalStrings} strings × {run.layout.inverterCount} inverter(s) = {fmt(run.result.options.modulesTotal, 0)} modules, {fmt(run.result.kwp, 2)} kWp, {fmt(run.result.options.areaM2, 1)} m²</dd>
-              <dt>Annual grid energy</dt><dd>{fmtInt(run.result.annualGridKwh)} kWh/year</dd>
-              <dt>Specific yield</dt><dd>{fmt(run.result.specificYieldKwhPerKwp, 0)} kWh/kWp/year</dd>
-              <dt>Performance ratio</dt><dd>{fmt(run.result.performanceRatio * 100, 1)}%</dd>
-              <dt>POA irradiation</dt><dd>{fmt(run.result.poaAnnualKwhM2, 0)} kWh/m²/year (horizontal: {fmt(run.result.horizontalAnnualKwhM2, 0)})</dd>
-              <dt>Overload (clipping) loss</dt><dd>{fmt(run.result.overloadPctOfGrid, 2)}% of grid energy — hourly steps underestimate this</dd>
-            </dl>
+            <p className="hint">{run.layout.modulesPerString} modules/string × {run.layout.totalStrings} strings × {run.layout.inverterCount} inverter(s){(project.array.extraPlanes ?? []).some((p) => p.strings > 0) ? ' + other orientations' : ''} = {run.result.options.modulesTotal} modules, {fmt(run.result.options.areaM2, 1)} m²</p>
+            <div className="tiles">
+              <div className="tile hero"><span>Grid energy</span><strong>{fmtInt(run.result.annualGridKwh)}</strong><em>kWh/year</em></div>
+              <div className="tile"><span>Installed power</span><strong>{fmt(run.result.kwp, 2)}</strong><em>kWp</em></div>
+              <div className="tile"><span>Specific yield</span><strong>{fmtInt(run.result.specificYieldKwhPerKwp)}</strong><em>kWh/kWp/year</em></div>
+              <div className="tile"><span>Performance ratio</span><strong>{fmt(run.result.performanceRatio * 100, 1)}%</strong><em>on {fmtInt(run.result.poaAnnualKwhM2)} kWh/m² in plane</em></div>
+              <div className="tile"><span>Clipping</span><strong>{fmt(run.result.overloadPctOfGrid, 2)}%</strong><em>of grid energy, lower bound</em></div>
+            </div>
             <h3>Monthly energy (kWh)</h3>
-            <MonthlyChart run={run} />
-            <h3>Loss diagram (kWh/year)</h3>
-            <LossDiagram run={run} />
+            <MonthlyBars label="Monthly energy injected into the grid" unit="kWh" series={[{ name: 'Grid energy', values: run.result.monthly.map((m) => m.gridKwh) }]} />
+            <h3>Loss diagram, whole year</h3>
+            <LossDiagram summary={run.result.summary} />
           </Section>
         ))}
+        {props.yearly && runs[0] ? <VariabilityPanel p50Kwh={runs[0].result.annualGridKwh} yearly={props.yearly} label={runs[0].label} /> : null}
         <Notice>
           <strong>Pre-design estimate.</strong> These results are not bankable and not a substitute for detailed engineering
           (shading, soiling and availability can differ materially). Hourly data underestimates inverter clipping.
@@ -162,7 +137,7 @@ export function ResultsScreen(props: {
         <p>{project.site.name} — {project.site.latDeg.toFixed(4)}°, {project.site.lonDeg.toFixed(4)}°</p>
         <p>Weather: {props.weatherOrigin ?? 'none'} {props.weatherWarnings.length ? `Warnings: ${props.weatherWarnings.join(' ')}` : ''}</p>
         <h2>Array</h2>
-        <p>Tilt {project.array.tiltDeg}°, azimuth {project.array.azimuthDeg}°, mounting {project.array.mounting} (Uc {project.array.uc} W/m²K), albedo {project.array.albedo}, transposition {project.array.transposition}.</p>
+        <p>Tilt {project.array.tiltDeg}°, azimuth {project.array.azimuthDeg}°{(project.array.extraPlanes ?? []).map((p, k) => `; orientation ${k + 2}: tilt ${p.tiltDeg}°, azimuth ${p.azimuthDeg}°, ${p.strings} × ${p.modulesPerString} modules`).join('')}, mounting {project.array.mounting} (Uc {project.array.uc} W/m²K), albedo {project.array.albedo}, transposition {project.array.transposition}.</p>
         <h2>Equipment</h2>
         <p>Module: {project.module.name} ({project.module.widthM} × {project.module.lengthM} m, {project.module.cellsInSeries} cells in series). {props.fitSummary ?? ''}</p>
         <p>Inverter: {project.inverter.name}, {project.inverter.pacNomW} W AC, ηmax {project.inverter.etaMax}, ηEuro {project.inverter.etaEuro}.</p>
@@ -174,9 +149,21 @@ export function ResultsScreen(props: {
               {run.layout.modulesPerString} × {run.layout.totalStrings} × {run.layout.inverterCount} · {fmt(run.result.kwp, 2)} kWp ·{' '}
               {fmtInt(run.result.annualGridKwh)} kWh/year · specific yield {fmt(run.result.specificYieldKwhPerKwp, 0)} kWh/kWp · PR {fmt(run.result.performanceRatio * 100, 1)}% · clipping {fmt(run.result.overloadPctOfGrid, 2)}% (hourly steps underestimate clipping).
             </p>
-            <LossDiagram run={run} />
+            <LossDiagram summary={run.result.summary} />
           </div>
         ))}
+        {eco && !props.stale ? (
+          <>
+            <h2>Self-use and profitability (manual layout)</h2>
+            <p>
+              Consumption {fmtInt(eco.flows.load)} kWh/year, battery {project.selfUse.battery.capacityKwh > 0 ? `${fmt(project.selfUse.battery.capacityKwh, 1)} kWh` : 'none'}.
+              Self-consumption {fmt(selfConsumption(eco.flows) * 100, 0)}%, self-sufficiency {fmt(selfSufficiency(eco.flows) * 100, 0)}%.
+              Investment {fmtInt(eco.investment)} {currency}, net present value {fmtInt(eco.npv)} {currency} over {eco.years.length} years
+              (discount rate {fmt(project.selfUse.economics.discountRate * 100, 1)}%), payback: {paybackText(eco).toLowerCase()}.
+              Purchase price {project.selfUse.economics.buyPrice} {currency}/kWh, surplus sold at {project.selfUse.economics.exportPrice} {currency}/kWh.
+            </p>
+          </>
+        ) : null}
         <p className="hint">
           Weather data: Open-Meteo / ERA5 (Copernicus), CC BY 4.0, modified (TMY built in the browser) — where PVGIS data were
           uploaded, PVGIS terms apply. pv-sim is licensed PolyForm Noncommercial 1.0.0: non-commercial use only. A paid weather

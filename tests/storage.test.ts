@@ -17,6 +17,16 @@ describe('project storage (in-memory fallback)', () => {
     expect(await loadProject(id)).toBeNull();
   });
 
+  it('keeps the TMY saved with a project', async () => {
+    clearMemoryStoresForTests();
+    const tmy = Array.from({ length: 8760 }, (_, i) => ({ ghi: i % 900, dni: 0, dhi: 0, tempC: 10, dewPointC: 5, windSpeed: 2 }));
+    const weather = { tmy, origin: 'test', warnings: [], builtAtIso: 'x', quality: null, latDeg: 48.8566, lonDeg: 2.3522, yearsUsed: [], timeShiftH: -0.3, sourceKey: 'k' };
+    const id = await saveProject(defaultProject(), undefined, weather);
+    expect((await loadProject(id))?.weather).toEqual(weather);
+    const bare = await saveProject(defaultProject());
+    expect((await loadProject(bare))?.weather).toBeUndefined();
+  });
+
   it('JSON export/import round-trips and never contains an API key', async () => {
     const p = defaultProject();
     setApiKey('SUPERSECRETKEY', false);

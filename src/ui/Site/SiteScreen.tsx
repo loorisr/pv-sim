@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react';
-import type { HorizonPoint, SiteConfig } from '../../types';
-import { TEST_SITES } from '../../defaults';
+import type { HorizonPoint, SiteConfig, SourceHour } from '../../types';
 import { ERA5_RESOLUTION_NOTE } from '../../weather/quality';
 import type { TmyQuality } from '../../weather/quality';
-import { ErrorBox, Notice, NumField, Section, TextField, fmt } from '../fields';
+import { INDEX_KEYS, METHOD_WEIGHTS } from '../../weather/tmy';
+import type { IndexWeights, TmyMethod } from '../../weather/tmy';
+import { ErrorBox, Notice, NumField, Section, SelectField, TextField } from '../fields';
+import { TmyPanel } from './TmyPanel';
 
 export interface WeatherState {
   tmyHoursCount: number;
@@ -11,7 +13,14 @@ export interface WeatherState {
   quality: TmyQuality | null;
   warnings: string[];
   builtAtIso: string;
+  source: SourceHour[] | null;
+  yearsUsed: number[];
 }
+
+const INDEX_LABELS: Record<keyof IndexWeights, string> = {
+  tMax: 'Max temperature', tMin: 'Min temperature', tMean: 'Mean temperature', dewMax: 'Max dew point', dewMin: 'Min dew point', dewMean: 'Mean dew point',
+  windMax: 'Max wind', windMean: 'Mean wind', ghiTotal: 'GHI', dniTotal: 'DNI', rhMean: 'Mean humidity',
+};
 
 export function SiteScreen(props: {
   site: SiteConfig;
@@ -30,6 +39,14 @@ export function SiteScreen(props: {
   weatherBusy: boolean;
   weatherProgress: string | null;
   weatherError: string | null;
+  /** The loaded weather belongs to another place. */
+  siteMismatch: string | null;
+  tmyMethod: TmyMethod;
+  tmyWeights: IndexWeights | undefined;
+  onTmyMethod: (m: TmyMethod, w?: IndexWeights) => void;
+  progress: number | null;
+  /** Set while a download can be cancelled. */
+  onCancelDownload: (() => void) | null;
   weather: WeatherState | null;
   horizon: HorizonPoint[];
   onHorizon: (h: HorizonPoint[]) => void;
@@ -40,7 +57,6 @@ export function SiteScreen(props: {
   const fileRef = useRef<HTMLInputElement>(null);
   const tmyFileRef = useRef<HTMLInputElement>(null);
   const { site, onSite } = props;
-  const q = props.weather?.quality;
 
   const setHorizonPoint = (i: number, patch: Partial<HorizonPoint>) => {
     const next = props.horizon.map((p, j) => (j === i ? { ...p, ...patch } : p));
@@ -49,25 +65,8 @@ export function SiteScreen(props: {
 
   return (
     <div className="screen">
-      <Section title="1 · Site and weather">
-        <div className="grid2">
-          <TextField label="Place name (for the report)" value={site.name} onChange={(v) => onSite({ ...site, name: v })} />
-          <div className="field">
-            <span>Test sites</span>
-            <div className="row wrap">
-              {TEST_SITES.map((s) => (
-                <button
-                  key={s.name}
-                  type="button"
-                  className="chip"
-                  onClick={() => onSite({ name: s.name, latDeg: s.latDeg, lonDeg: s.lonDeg })}
-                >
-                  {s.name.split(',')[0]}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+      <Section title="Site">
+        <TextField label="Place name (for the report)" value={site.name} onChange={(v) => onSite({ ...site, name: v })} />
         <div className="grid2">
           <NumField label="Latitude" suffix="° (negative = south)" value={site.latDeg} onChange={(v) => onSite({ ...site, latDeg: v })} step={0.0001} />
           <NumField label="Longitude" suffix="° (negative = west)" value={site.lonDeg} onChange={(v) => onSite({ ...site, lonDeg: v })} step={0.0001} />
@@ -104,13 +103,42 @@ export function SiteScreen(props: {
       <Section title="Weather source">
         <p className="hint">
           Downloads the last 20 complete years of ERA5 (single dataset for all years, UTC) from Open-Meteo and builds a
-          Typical Meteorological Year in your browser. Results are cached in IndexedDB, so a site is downloaded once.
+          Typical Meteorological Year in your browser. Results are cached in IndexedDB, so a site is downloaded once; an interrupted download resumes where it stopped.
           “Save TMY as CSV” archives the generated TMY as a CSV file (for another browser, backup, or a spreadsheet);
           “Load TMY file” restores such a file. Loading a file sets the site coordinates stored in it, so sun position
           and TMY stay consistent.
         </p>
         <ErrorBox message={props.weatherError} />
-        {props.weatherProgress ? <Notice>{props.weatherProgress}</Notice> : null}
+        {props.siteMismatch ? <div className="warn">{props.siteMismatch}</div> : null}
+        {props.weatherProgress ? (
+          <Notice>
+            {props.weatherProgress}
+            {props.progress !== null ? <progress value={props.progress} max={1} /> : null}
+            {props.onCancelDownload ? <button type="button" className="small" onClick={props.onCancelDownload}>Cancel</button> : null}
+          </Notice>
+        ) : null}
+        <div className="grid2">
+          <SelectField<TmyMethod>
+            label="Typical-year method"
+            value={props.tmyMethod}
+            onChange={(m) => props.onTmyMethod(m, m === 'custom' ? props.tmyWeights ?? METHOD_WEIGHTS.nsrdb : undefined)}
+            options={[
+              { value: 'nsrdb', label: 'NREL NSRDB TMY (default)' },
+              { value: 'sandia', label: 'Sandia / TMY2' },
+              { value: 'iso', label: 'ISO 15927-4' },
+              { value: 'custom', label: 'Custom weights' },
+            ]}
+            hint="Needs at least 10 consecutive complete years. Changing it rebuilds the typical year from the loaded data."
+          />
+        </div>
+        {props.tmyMethod === 'custom' ? (
+          <div className="month-grid">
+            {INDEX_KEYS.map((k) => {
+              const w = props.tmyWeights ?? METHOD_WEIGHTS.nsrdb;
+              return <NumField key={k} label={INDEX_LABELS[k]} value={w[k]} min={0} step={1} onChange={(v) => props.onTmyMethod('custom', { ...w, [k]: Math.max(0, v) })} />;
+            })}
+          </div>
+        ) : null}
         <div className="row wrap">
           <button type="button" className="primary" disabled={props.weatherBusy} onClick={() => props.onFetchWeather(false)}>
             Fetch weather &amp; build TMY
@@ -173,55 +201,7 @@ export function SiteScreen(props: {
       </Section>
 
       {props.weather ? (
-        <Section title="TMY quality">
-          <p>
-            <strong>{props.weather.origin}</strong> · built {new Date(props.weather.builtAtIso).toLocaleString()} ·{' '}
-            {props.weather.tmyHoursCount} hours
-          </p>
-          {q ? (
-            <>
-              <table className="table">
-                <thead>
-                  <tr><th>Month</th><th>Year</th><th>FS weighted score</th></tr>
-                </thead>
-                <tbody>
-                  {q.months.map((m) => (
-                    <tr key={m.month}>
-                      <td>{['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m.month - 1]}</td>
-                      <td>{m.year}</td>
-                      <td>{m.weightedScore ? m.weightedScore.toFixed(4) : '— (taken as-is)'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <dl className="kv">
-                <dt>TMY annual GHI</dt>
-                <dd>{fmt(q.tmyAnnualGhiKwhM2, 0)} kWh/m²</dd>
-                {q.longTermAnnualGhiKwhM2 ? (
-                  <>
-                    <dt>Long-term mean GHI</dt>
-                    <dd>{fmt(q.longTermAnnualGhiKwhM2, 0)} kWh/m²</dd>
-                  </>
-                ) : null}
-                {q.closureGap !== null ? (
-                  <>
-                    <dt>Closure gap</dt>
-                    <dd>{fmt(q.closureGap * 100, 2)}%</dd>
-                  </>
-                ) : null}
-                {q.lowestTempWithLightC !== null ? (
-                  <>
-                    <dt>Lowest temp with light (GHI &gt; 10)</dt>
-                    <dd>{fmt(q.lowestTempWithLightC, 1)} °C — used for the Voc check</dd>
-                  </>
-                ) : null}
-              </dl>
-            </>
-          ) : null}
-          {[...(q?.warnings ?? []), ...props.weather.warnings].map((w, i) => (
-            <div className="warn" key={i}>{w}</div>
-          ))}
-        </Section>
+        <TmyPanel weather={props.weather} lonDeg={site.lonDeg} />
       ) : (
         <Notice>No TMY yet. Fetch weather, upload a PVGIS file, or use the synthetic demo. The Array, Equipment and Sizing screens work without weather; simulation needs a TMY.</Notice>
       )}
@@ -229,7 +209,7 @@ export function SiteScreen(props: {
       <Section title="Horizon profile (optional)">
         <p className="hint">
           Azimuth/elevation points of distant obstacles. The beam component is removed when the sun is below the profile at
-          its azimuth. Leave empty for a flat horizon. Diffuse radiation is not reduced (simplification).
+          its azimuth. The diffuse light is reduced by the hidden share of the sky. Leave empty for a flat horizon.
         </p>
         {props.horizon.map((p, i) => (
           <div className="row horizon-row" key={i}>

@@ -3,7 +3,8 @@
 A web tool for sizing grid-connected PV systems. It runs entirely in the
 browser and is hosted on GitHub Pages — no server, no proxy, no accounts.
 Weather downloads, TMY generation and simulation happen on the client;
-projects and the weather cache live in your browser's IndexedDB.
+projects (with their TMY) and the weather cache live in your browser's IndexedDB.
+Work in progress is saved automatically; exported project files include the TMY.
 
 > **Pre-design estimates only.** Results are not bankable. Hourly simulation
 > additionally underestimates inverter clipping.
@@ -33,14 +34,19 @@ serving the Vite build with a relative base path so project sub-paths work.
 ```
 src/
   weather/   openMeteo.ts  pvgis.ts  tmy.ts  quality.ts  timeconv.ts  demo.ts
-  physics/   sun.ts  transposition.ts  optical.ts  thermal.ts
-             module.ts  inverter.ts  losses.ts
+  physics/   sun.ts  decomposition.ts  transposition.ts  optical.ts  iam.ts
+             thermal.ts  module.ts  inverter.ts  mppt.ts  losses.ts
   sizing/    limits.ts  search.ts
-  simulate/  run.ts  worker.ts  client.ts
+  energy/    load.ts  dispatch.ts  economics.ts
+  equipment/ catalog.ts
+  optimise/  orientation.ts
+  simulate/  run.ts  variability.ts  worker.ts  client.ts
   storage/   db.ts  weatherCache.ts  projects.ts  apiKey.ts
-  ui/        Site/  Array/  Equipment/  Sizing/  Results/
+  app/       state hooks (weather, projects, sizing, simulation, ...)
+  ui/        Site/  Array/  Equipment/  Sizing/  Results/  SelfUse/
 reference/   pvlib_reference.py  ->  pvlib_values.json (test fixtures)
-tests/       Vitest suites
+tests/       Vitest suites (incl. catalog, datasheets, self-use)
+datasheets/  manufacturer PDFs backing the catalogue (see datasheets/README.md)
 ```
 
 `weather`, `physics` and `sizing` are pure functions with no browser
@@ -52,7 +58,8 @@ parts), so everything above the UI is unit-tested directly.
 1. **Site & weather** — coordinates (or place search), then either the last
    20 complete years of Open-Meteo ERA5 (`era5_seamless`, UTC; irradiance is
    the preceding-hour mean, temperatures averaged over the hour) with a TMY
-   built by Finkelstein–Schafer selection (NREL weights), or a PVGIS
+   built by Finkelstein–Schafer selection (NSRDB, Sandia, ISO 15927-4 or
+   custom weights; at least 10 consecutive complete years), or a PVGIS
    TMY/series CSV upload. Local calendar time is standard time
    (`round(lon/15)` h, no DST); Feb 29 is dropped. Quality panel: month
    years, TMY-vs-long-term GHI, radiation closure, coldest hour with light.
@@ -61,32 +68,48 @@ parts), so everything above the UI is unit-tested directly.
    restores it (the previous JSON version is still accepted) and adopts the
    stored site coordinates so sun position and TMY stay consistent. Loaded
    files carry no multi-year source, so no long-term comparison is shown.
+   An interrupted download resumes where it stopped, and the per-minute
+   request limit is waited out.
    An optional Open-Meteo API key (memory-only unless you tick "remember" —
    `localStorage` is shared across `*.github.io`) routes to the customer
    archive; historical data generally needs the Professional plan.
-2. **Array** — tilt/azimuth/area, mounting (Uc 29/20/15), albedo, PVsyst
+2. **Array** — tilt/azimuth/area, mounting (Uc 29/20/15), albedo,
    cell-temperature model, and the loss defaults (soiling monthly, LID,
    mismatch, module quality, DC/AC wiring, availability), horizon profile.
-3. **Equipment** — module/inverter datasheet values typed by the user.
-   The PVsyst single-diode model is fitted to the datasheet (Rsh from
+   Further orientations (e.g. an east/west roof) can be added; each uses its
+   own MPPT inputs. “Best tilt and azimuth” simulates many orientations and
+   maximises the yearly energy or the gain on the electricity bill.
+   Optical model: Fresnel (normal or anti-reflective glass), integrated over
+   all visible directions for diffuse and ground-reflected light.
+3. **Equipment** — modules, string inverters and
+   microinverters (1 or 2 modules) from a catalogue (`src/equipment/catalog.ts`),
+   or datasheet values typed by the user.
+   The single-diode model (Sauer et al.) is fitted to the datasheet (Rsh from
    Vmp/(0.2·(Isc−Imp)), Rsh(0) = 4·Rsh crystalline / 12·Rsh thin film,
    exponent 5.5; γ from the MPP; μγ from μPmpp over 25–45 °C; manual Rs/Rsh
-   overrides available). Inconsistent datasheets (e.g. Vmp/Voc > 84%) are
+   overrides available). Inconsistent datasheets (e.g. Vmp/Voc > 86%) are
    rejected with a message.
 4. **Sizing** — blocking/warning checks (cold Voc, hot voltage, currents,
-   area, overload loss) and a search over modules-per-string × strings ×
+   area, overload loss) for each orientation, the split of strings over the
+   MPPT inputs, and a search over modules-per-string × strings ×
    inverters: the 20 layouts closest to the target (kWp, kWh/year or area)
    are simulated and ranked; tick up to 3 to compare.
 5. **Results** — annual/monthly energy, specific yield, PR, loss diagram
    (losses by cause, incl. inverter min-power/overload/min-V/max-V/max-I),
+   P50–P99 from simulating each weather year (needs a multi-year source),
    hourly + monthly CSV export, printable report with the required
    credits and the pre-design disclaimer.
+6. **Self-use** — hourly consumption (generic profile or measured CSV load
+   curve, in clock time), battery (self-consumption strategy: charge from the
+   surplus, discharge to the load only), then
+   self-consumption, NPV, IRR, payback, LCOE and a comparison of battery
+   sizes. Default prices are for France, late 2026, and all editable.
 
-Physics per hour: PVsyst-style sun position → Perez (default) / Hay–Davies /
-isotropic transposition → horizon beam cut → ASHRAE beam IAM (b0 editable)
-with constant diffuse/albedo IAM factors → soiling → cell temperature →
-single-diode MPP → DC losses (resistive wiring) → inverter limits and
-efficiency → AC wiring/availability.
+Physics per hour: astronomical sun position → Perez (default) / Hay–Davies /
+isotropic transposition → horizon (beam, circumsolar and diffuse) → Fresnel IAM
+→ soiling → cell temperature →
+single-diode MPP → DC losses (resistive wiring) → inverter limits
+(voltage and current per MPPT input) and efficiency → AC wiring/availability.
 
 ## Validation status
 
@@ -94,26 +117,22 @@ The Vitest suite compares sun position (target 0.1°), Hay/Perez
 transposition (~1%/yr) and the single-diode curve against pvlib values
 generated by `reference/pvlib_reference.py` (`pip install pvlib pandas`,
 then `python3 reference/pvlib_reference.py`). Remaining known
-approximations, also flagged in `PLAN.md`:
+approximations:
 
 - ERA5/Open-Meteo `direct_radiation` is the beam component on the
   *horizontal* plane (verified live: it equals GHI−DHI hourly), so it is
   converted to DNI with the sun elevation at t−30 min. PVGIS irradiance is
-  instantaneous at timestamp + a header-given offset (±~0.5 h); uploads are
-  treated as the hour beginning at the timestamp (≤~30 min timing error,
-  offset shown as a warning). Both conventions are documented in
+  instantaneous at timestamp + a header-given offset, applied as a time shift
+  when evaluating the sun position. Both conventions are documented in
   `src/weather/timeconv.ts` / `src/weather/pvgis.ts`. `era5_seamless` was
   verified to have no missing hours over 2006–2025 for Paris.
-- PVsyst optimum-power / IAM details marked **[verify]** in `PLAN.md`
-  (constant diffuse IAM 0.95, albedo IAM 0.90, thermal coefficient 0.9)
-  are implemented as editable defaults.
-- NREL abnormal-run screening is implemented as described in
-  `src/weather/tmy.ts` step 7 (only with ≥10 years).
-- Whole-system validation against a PVsyst report (3%/yr target) is still
-  open — see "Needed from the owner" in `PLAN.md`.
+- Conformity with the published model equations, formulas, assumptions and
+  remaining differences: `docs/MODEL_REFERENCE.md`.
+- Whole-system validation against a reference simulation report (3%/yr target) is still
+  open — see "Owner TODO before publishing" below.
 
 ## Owner TODO before publishing
 
 1. Put the copyright holder's name in the licence header/footer.
 2. Confirm the GitHub repository name (the Pages URL follows from it).
-3. If a PVsyst report exists, add it as a whole-system test fixture.
+3. If a reference simulation report exists, add it as a whole-system test fixture.

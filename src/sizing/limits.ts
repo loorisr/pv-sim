@@ -1,11 +1,12 @@
 /**
- * Sizing checks (PLAN §5). Pure functions: the caller supplies per-module
+ * Sizing checks. Pure functions: the caller supplies per-module
  * voltages at the design temperatures (from the fitted module model).
  *   Voc(T)  uses the datasheet muVoc (%/K) for the cold check, per plan.
  *   Vmp(T)  values come from the fitted model at the relevant cell temp.
  */
-import type { InverterDatasheet, Layout, ModuleDatasheet } from '../types';
+import type { ExtraPlane, InverterDatasheet, Layout, ModuleDatasheet } from '../types';
 import { moduleAreaM2, modulePnomWp } from '../types';
+import { maxStringsPerInput } from '../physics/mppt';
 import { cellTemperature } from '../physics/thermal';
 
 export type CheckSeverity = 'blocking' | 'warning';
@@ -50,13 +51,64 @@ export function checkLayout(
     iscSafetyFactor?: number;
     overloadLossPct?: number | null;
     overloadThresholdPct?: number;
+    extraPlanes?: ExtraPlane[];
   },
 ): SizingCheck[] {
   const checks: SizingCheck[] = [];
-  const n = layout.modulesPerString;
-  const stringsPerMppt = Math.ceil(layout.totalStrings / Math.max(1, layout.inverterCount * inverter.mpptCount));
   const iscFactor = opts.iscSafetyFactor ?? 1;
+  const planes = [
+    { modulesPerString: layout.modulesPerString, strings: layout.totalStrings, availableAreaM2: opts.availableAreaM2 },
+    ...(opts.extraPlanes ?? []),
+  ];
+  const totalInputs = layout.inverterCount * inverter.mpptCount;
+  const perInput = maxStringsPerInput(planes, totalInputs);
+  if (planes.length > 1) {
+    checks.push({
+      id: 'mpptInputs',
+      label: 'MPPT inputs (each orientation needs its own)',
+      severity: 'blocking',
+      pass: perInput !== null,
+      detail: `${planes.filter((p) => p.strings > 0).length} orientations, ${totalInputs} inputs`,
+    });
+  }
+  planes.forEach((plane, k) => {
+    if (k > 0 && plane.strings <= 0) return;
+    const before = checks.length;
+    addPlaneChecks(checks, module, inverter, plane, perInput?.[k] ?? plane.strings, iscFactor, perModule);
+    if (planes.length > 1) {
+      for (const c of checks.slice(before)) {
+        c.label = `Orientation ${k + 1}: ${c.label}`;
+        if (k > 0) c.id = `${c.id}-${k + 1}`;
+      }
+    }
+  });
 
+  if (opts.overloadLossPct !== null && opts.overloadLossPct !== undefined) {
+    const th = opts.overloadThresholdPct ?? 3;
+    checks.push({
+      id: 'overloadLoss',
+      label: 'Overload (clipping) loss',
+      severity: 'warning',
+      pass: opts.overloadLossPct <= th,
+      detail: `${opts.overloadLossPct.toFixed(2)}% of annual energy (threshold ${th}%) — hourly data underestimates clipping`,
+      value: opts.overloadLossPct,
+      limit: th,
+    });
+  }
+
+  return checks;
+}
+
+function addPlaneChecks(
+  checks: SizingCheck[],
+  module: ModuleDatasheet,
+  inverter: InverterDatasheet,
+  plane: { modulesPerString: number; strings: number; availableAreaM2: number },
+  stringsPerMppt: number,
+  iscFactor: number,
+  perModule: PerModuleAtDesign,
+): void {
+  const n = plane.modulesPerString;
   const vocCold = n * perModule.vocAtTminV;
   const vocLimit = Math.min(inverter.maxDcVoltageV, module.maxSystemVoltageV);
   checks.push({
@@ -83,7 +135,7 @@ export function checkLayout(
   const vmpCold = n * perModule.vmpAtColdV;
   checks.push({
     id: 'coldOperating',
-    label: 'Cold operating voltage (Vmp at cold cell temp ≤ MPPT maximum)',
+    label: 'Cold operating voltage (Vmp at the coldest hour ≤ MPPT maximum)',
     severity: 'warning',
     pass: vmpCold <= inverter.mpptMaxV,
     detail: `${n} × ${perModule.vmpAtColdV.toFixed(1)} V = ${vmpCold.toFixed(1)} V ≤ ${inverter.mpptMaxV} V`,
@@ -113,31 +165,16 @@ export function checkLayout(
     limit: inverter.maxOperatingCurrentPerMpptA,
   });
 
-  const areaUsed = layout.modulesPerString * layout.totalStrings * moduleAreaM2(module);
+  const areaUsed = n * plane.strings * moduleAreaM2(module);
   checks.push({
     id: 'area',
     label: 'Area',
     severity: 'blocking',
-    pass: areaUsed <= opts.availableAreaM2,
-    detail: `${areaUsed.toFixed(1)} m² of ${opts.availableAreaM2.toFixed(1)} m² available`,
+    pass: areaUsed <= plane.availableAreaM2,
+    detail: `${areaUsed.toFixed(1)} m² of ${plane.availableAreaM2.toFixed(1)} m² available`,
     value: areaUsed,
-    limit: opts.availableAreaM2,
+    limit: plane.availableAreaM2,
   });
-
-  if (opts.overloadLossPct !== null && opts.overloadLossPct !== undefined) {
-    const th = opts.overloadThresholdPct ?? 3;
-    checks.push({
-      id: 'overloadLoss',
-      label: 'Overload (clipping) loss',
-      severity: 'warning',
-      pass: opts.overloadLossPct <= th,
-      detail: `${opts.overloadLossPct.toFixed(2)}% of annual energy (threshold ${th}%) — hourly data underestimates clipping`,
-      value: opts.overloadLossPct,
-      limit: th,
-    });
-  }
-
-  return checks;
 }
 
 export function passesBlocking(checks: SizingCheck[]): boolean {
@@ -147,8 +184,8 @@ export function passesBlocking(checks: SizingCheck[]): boolean {
 /**
  * Design temperatures from a TMY (for the Vmp-based checks).
  * Hot: hottest ambient hour with GHI > 800 W/m², cell temp at 1000 W/m² and
- * 1 m/s wind. Cold: coldest ambient with GHI > 10 W/m² (Voc rule), cell temp
- * at 1000 W/m² — a conservative operating-voltage bound.
+ * 1 m/s wind. Cold: cell at the coldest ambient with light, i.e. before the
+ * sun has warmed it — the highest operating voltage.
  */
 export function designTempsFromTmy(
   tmy: { ghi: number; tempC: number; windSpeed: number }[],
@@ -165,19 +202,19 @@ export function designTempsFromTmy(
   const tMinVocC = opts.tMinVocC ?? coldAmbient;
   return {
     tMinVocC,
-    tCellHotC: cellTemperature(hotAmbient, 1000, 1, opts),
-    tCellColdC: cellTemperature(coldAmbient, 1000, 1, opts),
+    tCellHotC: cellTemperature(hotAmbient, 1000, 1, { ...opts, moduleEff: opts.moduleEffStc }),
+    tCellColdC: Math.min(coldAmbient, tMinVocC),
   };
 }
 
-export function layoutKwp(module: ModuleDatasheet, layout: Layout): number {
-  return (modulePnomWp(module) * layout.modulesPerString * layout.totalStrings) / 1000;
+function layoutModules(layout: Layout, extraPlanes: ExtraPlane[]): number {
+  return layout.modulesPerString * layout.totalStrings + extraPlanes.reduce((t, p) => t + p.modulesPerString * p.strings, 0);
 }
 
-export function layoutAreaM2(module: ModuleDatasheet, layout: Layout): number {
-  return layout.modulesPerString * layout.totalStrings * moduleAreaM2(module);
+export function layoutKwp(module: ModuleDatasheet, layout: Layout, extraPlanes: ExtraPlane[] = []): number {
+  return (modulePnomWp(module) * layoutModules(layout, extraPlanes)) / 1000;
 }
 
-export function stringsPerMpptFor(inverter: InverterDatasheet, layout: Layout): number {
-  return Math.ceil(layout.totalStrings / Math.max(1, layout.inverterCount * inverter.mpptCount));
+export function layoutAreaM2(module: ModuleDatasheet, layout: Layout, extraPlanes: ExtraPlane[] = []): number {
+  return layoutModules(layout, extraPlanes) * moduleAreaM2(module);
 }

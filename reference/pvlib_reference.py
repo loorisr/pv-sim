@@ -86,8 +86,8 @@ def transposition_cases():
 
 
 def module_cases():
-    # Fixed PVsyst-model parameters (not a datasheet fit): the TS test feeds
-    # the same parameters through calcparamsPvsyst + singleDiodeMpp and
+    # Fixed single-diode parameters (not a datasheet fit): the TS test feeds
+    # the same parameters through its own single-diode chain and
     # compares every returned point.
     params = {
         "effective_irradiance": [1000.0, 200.0, 800.0, 400.0],

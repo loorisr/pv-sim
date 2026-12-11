@@ -1,5 +1,5 @@
 /**
- * PVGIS TMY / series CSV import (PLAN §3.1 alternative weather source).
+ * PVGIS TMY / series CSV import (alternative weather source).
  *
  * Native PVGIS columns: G(h) (GHI), Gb(n) (DNI), Gd(h) (DHI), T2m, RH,
  * WS10m — generic GHI/DNI/DHI headers are accepted too.
@@ -7,10 +7,8 @@
  * Time convention: per the PVGIS 5 manual, PVGIS hourly irradiance is the
  * *instantaneous* value at the timestamp plus a site-specific "Irradiance
  * Time Offset" (satellite scan timing, given in the file header, typically
- * ±0.5 h). We treat the timestamp as the start of the hour interval (sun
- * evaluated at timestamp + 30 min), which keeps that error below ~30 min;
- * the offset found in the file is surfaced as a warning. This differs from
- * Open-Meteo's preceding-hour convention — see timeconv.ts.
+ * ±0.5 h). The slot starts at the timestamp's hour; `timeShiftH` tells the
+ * simulation at which instant to evaluate the sun ("time shift").
  *
  * Accepted files: PVGIS TMY CSV (8760/8784 rows, possibly mixed years) or a
  * multi-year PVGIS series CSV. If dew point is absent but relative humidity
@@ -25,6 +23,10 @@ export interface ParsedPvgis {
   years: number[];
   warnings: string[];
   hasDewPoint: boolean;
+  hasDni: boolean;
+  hasDhi: boolean;
+  /** Irradiance instant minus the middle of the slot, hours ("time shift"). 0 = hourly mean. */
+  timeShiftH: number;
 }
 
 function parsePvgisTimestamp(raw: string): number | null {
@@ -56,7 +58,7 @@ export function parsePvgisCsv(text: string): ParsedPvgis {
   const offsetMatch = text.match(/Irradiance Time Offset \(h\):\s*(-?[\d.]+)/i);
   if (offsetMatch) {
     warnings.push(
-      `PVGIS irradiance is instantaneous at timestamp + ${offsetMatch[1]} h (file header); treated here as the hour beginning at the timestamp (sun evaluated at +30 min) — timing approximation up to ~30 min.`,
+      `PVGIS irradiance is instantaneous at timestamp + ${offsetMatch[1]} h (file header); the sun position is evaluated at that instant.`,
     );
   }
   let headerIdx = -1;
@@ -76,7 +78,7 @@ export function parsePvgisCsv(text: string): ParsedPvgis {
   const find = (tokens: string[], ...needles: string[]): number => {
     const byToken = cols.findIndex((c) => tokens.includes(norm(c)));
     if (byToken !== -1) return byToken;
-    return cols.findIndex((c) => needles.some((n) => c.toLowerCase().includes(n)));
+    return cols.findIndex((c) => needles.some((n) => c.toLowerCase().includes(n)) && !/wind\s*dir/i.test(c) && !(needles[0] === 'dni' && /wind/i.test(c)));
   };
   const idxTime = find(['time(utc)', 'time', 'timestamp'], 'time', 'date');
   const idxGhi = find(['g(h)', 'ghi'], 'ghi', 'global');
@@ -90,6 +92,7 @@ export function parsePvgisCsv(text: string): ParsedPvgis {
 
   const hours: SourceHour[] = [];
   const years = new Set<number>();
+  const minutes = new Set<number>();
   const numAt = (parts: string[], idx: number): number => {
     if (idx === -1) return 0;
     const v = parseFloat((parts[idx] ?? '').replace(/\s+/g, ''));
@@ -107,6 +110,7 @@ export function parsePvgisCsv(text: string): ParsedPvgis {
     else if (idxRh !== -1) dewPointC = dewPointFromRh(tempC, numAt(parts, idxRh));
     else dewPointC = tempC;
     years.add(new Date(tStart).getUTCFullYear());
+    minutes.add(new Date(tStart).getUTCMinutes());
     hours.push({
       endUtcMs: tStart + HOUR_MS,
       ghi: Math.max(0, numAt(parts, idxGhi)),
@@ -121,9 +125,12 @@ export function parsePvgisCsv(text: string): ParsedPvgis {
   hours.sort((a, b) => a.endUtcMs - b.endUtcMs);
   const hasDewPoint = idxDew !== -1 || idxRh !== -1;
   if (!hasDewPoint) warnings.push('File has no dew-point (or humidity) column: dew point was set to air temperature, so dew-point TMY indices carry no information for this file.');
-  if (idxDni === -1) warnings.push('File has no DNI column: DNI set to 0 — beam transposition and closure checks will be wrong. Re-export from PVGIS with DNI/DHI included.');
-  if (idxDhi === -1) warnings.push('File has no DHI column: DHI set to 0.');
-  return { hours, years: [...years].sort((a, b) => a - b), warnings, hasDewPoint };
+  if (idxDni === -1) warnings.push('File has no DNI column: DNI is computed from GHI − DHI (Erbs diffuse model when DHI is missing too).');
+  if (idxDhi === -1) warnings.push('File has no DHI column: DHI is computed from GHI and DNI (Erbs diffuse model when DNI is missing too).');
+  // Instantaneous values: minutes in the timestamp (series) or header offset (TMY).
+  const minute = minutes.size === 1 ? [...minutes][0]! : 0;
+  const timeShiftH = minute > 0 ? minute / 60 - 0.5 : offsetMatch ? parseFloat(offsetMatch[1]!) - 0.5 : 0;
+  return { hours, years: [...years].sort((a, b) => a - b), warnings, hasDewPoint, hasDni: idxDni !== -1, hasDhi: idxDhi !== -1, timeShiftH };
 }
 
 /** Multi-year series -> build TMY; single assembled TMY -> use directly. */

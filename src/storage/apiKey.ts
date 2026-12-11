@@ -1,5 +1,5 @@
 /**
- * Open-Meteo API key handling (PLAN §7):
+ * Open-Meteo API key handling:
  * - kept in memory only, unless "remember" is ticked (off by default);
  * - then stored in localStorage — which is shared by every site served from
  *   the same `username.github.io` origin. The UI says so.

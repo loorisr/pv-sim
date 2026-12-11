@@ -1,11 +1,11 @@
 /**
- * Weather cache in IndexedDB (PLAN §2): generated TMY + 20-year source data,
+ * Weather cache in IndexedDB: generated TMY + 20-year source data,
  * keyed by coordinates, dataset and period. Hours are stored as compact
  * number tuples [endUtcMs, ghi, dni, dhi, tempC, dewPointC, windSpeed].
  */
 import type { SourceHour, TmyHour } from '../types';
 import type { MonthSelection } from '../weather/tmy';
-import { storeGet, storePut } from './db';
+import { storeDelete, storeGet, storePut } from './db';
 
 export interface WeatherCacheRecord {
   key: string;
@@ -51,4 +51,21 @@ export async function loadWeatherCache(key: string): Promise<WeatherCacheRecord 
 
 export async function saveWeatherCache(record: Omit<WeatherCacheRecord, 'storedAtIso'>): Promise<void> {
   await storePut('weather', { ...record, storedAtIso: new Date().toISOString() });
+}
+
+/** Years of an unfinished download, kept for a week so that it can resume. */
+const PARTIAL_MAX_AGE_MS = 7 * 86400000;
+const partialKey = (cacheKey: string, year: number) => `${cacheKey}|part:${year}`;
+
+export async function loadPartialYear(cacheKey: string, year: number): Promise<SourceHour[] | null> {
+  const rec = await storeGet<{ storedMs: number; tuples: number[][] }>('weather', partialKey(cacheKey, year));
+  return rec && Date.now() - rec.storedMs < PARTIAL_MAX_AGE_MS ? tuplesToSource(rec.tuples) : null;
+}
+
+export async function savePartialYear(cacheKey: string, year: number, hours: SourceHour[]): Promise<void> {
+  await storePut('weather', { key: partialKey(cacheKey, year), storedMs: Date.now(), tuples: sourceToTuples(hours) });
+}
+
+export async function clearPartialYears(cacheKey: string, years: number[]): Promise<void> {
+  for (const y of years) await storeDelete('weather', partialKey(cacheKey, y));
 }

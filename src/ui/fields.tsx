@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 export function NumField(props: {
@@ -9,6 +10,8 @@ export function NumField(props: {
   hint?: string;
   suffix?: string;
 }) {
+  // Local text while typing, so clearing the field or typing "-" does not snap to 0.
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <label className="field">
       <span>
@@ -17,13 +20,15 @@ export function NumField(props: {
       </span>
       <input
         type="number"
-        value={Number.isFinite(props.value) ? props.value : ''}
+        value={draft ?? (Number.isFinite(props.value) ? props.value : '')}
         step={props.step ?? 'any'}
         min={props.min}
         onChange={(e) => {
           const v = e.target.valueAsNumber;
-          props.onChange(Number.isFinite(v) ? v : 0);
+          setDraft(e.target.value);
+          if (Number.isFinite(v)) props.onChange(v);
         }}
+        onBlur={() => setDraft(null)}
       />
       {props.hint ? <small>{props.hint}</small> : null}
     </label>
@@ -44,18 +49,24 @@ export function SelectField<T extends string>(props: {
   label: string;
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: string }[];
+  /** Options of the same group must be contiguous. */
+  options: { value: T; label: string; group?: string }[];
   hint?: string;
 }) {
+  const option = (o: { value: T; label: string }) => (
+    <option key={o.value} value={o.value}>
+      {o.label}
+    </option>
+  );
+  const groups = [...new Set(props.options.map((o) => o.group))];
   return (
     <label className="field">
       <span>{props.label}</span>
       <select value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
-        {props.options.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
+        {groups.map((g) => {
+          const items = props.options.filter((o) => o.group === g).map(option);
+          return g ? <optgroup key={g} label={g}>{items}</optgroup> : items;
+        })}
       </select>
       {props.hint ? <small>{props.hint}</small> : null}
     </label>

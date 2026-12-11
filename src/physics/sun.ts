@@ -2,7 +2,7 @@
  * Solar position: a TypeScript port of pvlib's pure-Python `ephemeris`
  * algorithm (Sandia/NASA, Grover Hughes), validated against pvlib in
  * tests/sun.test.ts using reference/pvlib_values.json.
- * Accuracy target (PLAN §8): 0.1° for elevation above 5°.
+ * Accuracy target: 0.1° for elevation above 5°.
  * Angles returned in degrees; azimuth East of North (0=N, 90=E).
  */
 
@@ -106,6 +106,28 @@ export function sunPosition(utcMs: number, latDeg: number, lonDeg: number): SunP
     hourAngleDeg: hrAngle,
     solarTimeHours: (180 + hrAngle) / 15,
   };
+}
+
+/**
+ * Sun position representative of an hourly interval ("time definition"):
+ * the middle of the interval, or for the sunrise/sunset hour the middle of
+ * the part of the interval when the sun is up.
+ */
+export function sunForInterval(startMs: number, endMs: number, latDeg: number, lonDeg: number): SunPosition {
+  const mid = sunPosition((startMs + endMs) / 2, latDeg, lonDeg);
+  if (Math.abs(mid.elevationDeg) > 10) return mid; // the sun moves at most 7.5° in half an hour
+  const upStart = sunPosition(startMs, latDeg, lonDeg).elevationDeg > 0;
+  const upEnd = sunPosition(endMs, latDeg, lonDeg).elevationDeg > 0;
+  if (upStart === upEnd) return mid;
+  let lo = startMs;
+  let hi = endMs;
+  for (let i = 0; i < 14; i++) {
+    const m = (lo + hi) / 2;
+    if (sunPosition(m, latDeg, lonDeg).elevationDeg > 0 === upStart) lo = m;
+    else hi = m;
+  }
+  const crossing = (lo + hi) / 2;
+  return sunPosition(upStart ? (startMs + crossing) / 2 : (crossing + endMs) / 2, latDeg, lonDeg);
 }
 
 /** Cosine of the angle of incidence on a tilted surface (pvlib aoi_projection). */
