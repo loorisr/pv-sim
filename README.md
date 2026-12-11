@@ -131,10 +131,4 @@ approximations:
 - Conformity with the published model equations, formulas, assumptions and
   remaining differences: `docs/MODEL_REFERENCE.md`.
 - Whole-system validation against a reference simulation report (3%/yr target) is still
-  open — see "Owner TODO before publishing" below.
-
-## Owner TODO before publishing
-
-1. Put the copyright holder's name in the licence header/footer.
-2. Confirm the GitHub repository name (the Pages URL follows from it).
-3. If a reference simulation report exists, add it as a whole-system test fixture.
+  open.
