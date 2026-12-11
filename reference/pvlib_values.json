@@ -1,0 +1,238 @@
+{
+  "generator": "reference/pvlib_reference.py",
+  "versions_note": "generated with then-current pvlib; see pvlib.__version__ at generation time",
+  "sun": {
+    "paris_summer": {
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "utc": "2023-06-21 10:00",
+      "elevation_deg": 56.31588964510603,
+      "apparent_elevation_deg": 56.32656528029327,
+      "azimuth_deg": 128.8513043792553,
+      "zenith_deg": 33.68411035489397,
+      "apparent_zenith_deg": 33.67343471970673
+    },
+    "paris_winter": {
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "utc": "2023-01-15 12:00",
+      "elevation_deg": 20.02679722958175,
+      "apparent_elevation_deg": 20.070368292784632,
+      "azimuth_deg": 180.02256677013074,
+      "zenith_deg": 69.97320277041825,
+      "apparent_zenith_deg": 69.92963170721536
+    },
+    "nairobi": {
+      "lat": -1.2921,
+      "lon": 36.8219,
+      "utc": "2023-03-20 09:00",
+      "elevation_deg": 79.86984025923658,
+      "apparent_elevation_deg": 79.87270345337998,
+      "azimuth_deg": 83.90124760947337,
+      "zenith_deg": 10.130159740763418,
+      "apparent_zenith_deg": 10.127296546620016
+    },
+    "sydney": {
+      "lat": -33.8688,
+      "lon": 151.2093,
+      "utc": "2023-12-21 00:00",
+      "elevation_deg": 63.245779774558684,
+      "apparent_elevation_deg": 63.253856366085884,
+      "azimuth_deg": 74.48417002613465,
+      "zenith_deg": 26.754220225441316,
+      "apparent_zenith_deg": 26.746143633914116
+    },
+    "tromso_midnight_sun": {
+      "lat": 69.6492,
+      "lon": 18.9553,
+      "utc": "2023-06-21 22:00",
+      "elevation_deg": 3.4532209815774983,
+      "apparent_elevation_deg": 3.6609159651365597,
+      "azimuth_deg": 349.4338220545486,
+      "zenith_deg": 86.5467790184225,
+      "apparent_zenith_deg": 86.33908403486345
+    },
+    "tromso_polar_night": {
+      "lat": 69.6492,
+      "lon": 18.9553,
+      "utc": "2023-12-21 10:00",
+      "elevation_deg": -3.3909718921168412,
+      "apparent_elevation_deg": -3.3909718921168412,
+      "azimuth_deg": 170.34106442351143,
+      "zenith_deg": 93.39097189211684,
+      "apparent_zenith_deg": 93.39097189211684
+    },
+    "suva": {
+      "lat": -18.1248,
+      "lon": 178.4501,
+      "utc": "2023-06-21 00:00",
+      "elevation_deg": 48.396156470042904,
+      "apparent_elevation_deg": 48.41037311072239,
+      "azimuth_deg": 2.7126894001610635,
+      "zenith_deg": 41.603843529957096,
+      "apparent_zenith_deg": 41.58962688927761
+    }
+  },
+  "transposition": {
+    "paris_noon_clear": {
+      "surface_tilt_deg": 30.0,
+      "surface_azimuth_deg": 180.0,
+      "apparent_zenith_deg": 25.0,
+      "solar_azimuth_deg": 170.0,
+      "dni": 800.0,
+      "dhi": 100.0,
+      "ghi": 900.0,
+      "dni_extra": 1410.0,
+      "airmass_relative": 1.1028038900988062,
+      "hay_poa_sky_diffuse": 102.52818652466726,
+      "hay_circumsolar": 62.163807222947135,
+      "perez_poa_sky_diffuse": 110.02832740085755,
+      "perez_isotropic": 42.60684075884102,
+      "perez_circumsolar": 59.53048404532425,
+      "perez_horizon": 7.891002596692292
+    },
+    "vertical_east": {
+      "surface_tilt_deg": 90.0,
+      "surface_azimuth_deg": 90.0,
+      "apparent_zenith_deg": 60.0,
+      "solar_azimuth_deg": 120.0,
+      "dni": 300.0,
+      "dhi": 250.0,
+      "ghi": 400.0,
+      "dni_extra": 1410.0,
+      "airmass_relative": 1.9942928525292494,
+      "hay_poa_sky_diffuse": 178.1914893617021,
+      "hay_circumsolar": 79.78723404255318,
+      "perez_poa_sky_diffuse": 216.4479718756711,
+      "perez_isotropic": 84.35005590110659,
+      "perez_circumsolar": 121.94983229668019,
+      "perez_horizon": 10.148083677884342
+    },
+    "flat_overcast": {
+      "surface_tilt_deg": 0.0,
+      "surface_azimuth_deg": 0.0,
+      "apparent_zenith_deg": 50.0,
+      "solar_azimuth_deg": 200.0,
+      "dni": 50.0,
+      "dhi": 600.0,
+      "ghi": 650.0,
+      "dni_extra": 1410.0,
+      "airmass_relative": 1.5534066629239196,
+      "hay_poa_sky_diffuse": 600.0,
+      "hay_circumsolar": 21.276595744680854,
+      "perez_poa_sky_diffuse": 600.0,
+      "perez_isotropic": 404.0538174149418,
+      "perez_circumsolar": 195.94618258505815,
+      "perez_horizon": -0.0
+    },
+    "tilted_low_sun": {
+      "surface_tilt_deg": 35.0,
+      "surface_azimuth_deg": 200.0,
+      "apparent_zenith_deg": 75.0,
+      "solar_azimuth_deg": 240.0,
+      "dni": 450.0,
+      "dhi": 80.0,
+      "ghi": 180.0,
+      "dni_extra": 1410.0,
+      "airmass_relative": 3.812911869220776,
+      "hay_poa_sky_diffuse": 112.32480488947988,
+      "hay_circumsolar": 62.78194070458817,
+      "perez_poa_sky_diffuse": 117.57283588846744,
+      "perez_isotropic": 49.89281917646672,
+      "perez_circumsolar": 61.83586794579219,
+      "perez_horizon": 5.844148766208521
+    }
+  },
+  "module": {
+    "params": {
+      "effective_irradiance": [
+        1000.0,
+        200.0,
+        800.0,
+        400.0
+      ],
+      "temp_cell": [
+        25.0,
+        25.0,
+        50.0,
+        45.0
+      ],
+      "alpha_sc": 0.0069,
+      "gamma_ref": 1.05,
+      "mu_gamma": 0.0008,
+      "I_L_ref": 13.85,
+      "I_o_ref": 3e-10,
+      "R_sh_ref": 377.0,
+      "R_sh_0": 1508.0,
+      "R_s": 0.3,
+      "cells_in_series": 72
+    },
+    "cases": [
+      {
+        "G": 1000.0,
+        "Tcell": 25.0,
+        "I_L": 13.85,
+        "I_0": 3e-10,
+        "R_s": 0.3,
+        "R_sh": 377.0,
+        "nNsVth": 1.9423589815540903,
+        "i_sc": 13.83898754082762,
+        "v_oc": 47.67782490769332,
+        "i_mp": 13.004878232472414,
+        "v_mp": 38.08776200688297,
+        "p_mp": 495.3267070469022,
+        "i_x": 13.775266415675134,
+        "i_xx": 9.036039290418673
+      },
+      {
+        "G": 200.0,
+        "Tcell": 25.0,
+        "I_L": 2.77,
+        "I_0": 3e-10,
+        "R_s": 0.3,
+        "R_sh": 750.3809798899049,
+        "nNsVth": 1.9423589815540903,
+        "i_sc": 2.7688930049616323,
+        "v_oc": 44.52747416732018,
+        "i_mp": 2.585742109358362,
+        "v_mp": 37.89232349008977,
+        "p_mp": 97.97977646975414,
+        "i_x": 2.7391914340207864,
+        "i_xx": 2.0409819130604383
+      },
+      {
+        "G": 800.0,
+        "Tcell": 50.0,
+        "I_L": 11.218,
+        "I_0": 8.955144349741864e-09,
+        "R_s": 0.3,
+        "R_sh": 386.3015462269213,
+        "nNsVth": 2.14532613411737,
+        "i_sc": 11.20929487928873,
+        "v_oc": 44.91913408574601,
+        "i_mp": 10.437300335793102,
+        "v_mp": 35.79633630371503,
+        "p_mp": 373.6171129229277,
+        "i_x": 11.149701989392415,
+        "i_xx": 7.3871210781022185
+      },
+      {
+        "G": 400.0,
+        "Tcell": 45.0,
+        "I_L": 5.5952,
+        "I_0": 4.776938964586332e-09,
+        "R_s": 0.3,
+        "R_sh": 498.1915156355804,
+        "nNsVth": 2.1042363452088146,
+        "i_sc": 5.591832715203262,
+        "v_oc": 43.90594027167208,
+        "i_mp": 5.207937012979935,
+        "v_mp": 36.29780529543976,
+        "p_mp": 189.03668368805978,
+        "i_x": 5.547436438991337,
+        "i_xx": 3.9304990275147538
+      }
+    ]
+  },
+  "pvlib_version": "0.16.1"
+}
