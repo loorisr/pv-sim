@@ -1,5 +1,7 @@
 # pv-sim
 
+**Live app: <https://loorisr.github.io/pv-sim/>**
+
 A web tool for sizing grid-connected PV systems. It runs entirely in the
 browser and is hosted on GitHub Pages — no server, no proxy, no accounts.
 Weather downloads, TMY generation and simulation happen on the client;
