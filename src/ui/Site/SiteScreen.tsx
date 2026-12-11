@@ -105,8 +105,9 @@ export function SiteScreen(props: {
         <p className="hint">
           Downloads the last 20 complete years of ERA5 (single dataset for all years, UTC) from Open-Meteo and builds a
           Typical Meteorological Year in your browser. Results are cached in IndexedDB, so a site is downloaded once.
-          “Save TMY to file” archives the generated TMY as a JSON file (for another browser, or backup); “Load TMY file”
-          restores such a file. Loading a file sets the site coordinates stored in it, so sun position and TMY stay consistent.
+          “Save TMY as CSV” archives the generated TMY as a CSV file (for another browser, backup, or a spreadsheet);
+          “Load TMY file” restores such a file. Loading a file sets the site coordinates stored in it, so sun position
+          and TMY stay consistent.
         </p>
         <ErrorBox message={props.weatherError} />
         {props.weatherProgress ? <Notice>{props.weatherProgress}</Notice> : null}
@@ -131,16 +132,16 @@ export function SiteScreen(props: {
               e.target.value = '';
             }}
           />
-          <button type="button" disabled={!props.weather || props.weatherBusy} onClick={props.onSaveTmy} title="Download the current TMY (8760 h + month selection) as a JSON file">
-            Save TMY to file…
+          <button type="button" disabled={!props.weather || props.weatherBusy} onClick={props.onSaveTmy} title="Download the current TMY (8760 h + month selection) as a CSV file">
+            Save TMY as CSV…
           </button>
-          <button type="button" disabled={props.weatherBusy} onClick={() => tmyFileRef.current?.click()} title="Load a TMY file previously saved from pv-sim">
+          <button type="button" disabled={props.weatherBusy} onClick={() => tmyFileRef.current?.click()} title="Load a TMY CSV file previously saved from pv-sim">
             Load TMY file…
           </button>
           <input
             ref={tmyFileRef}
             type="file"
-            accept=".json,application/json"
+            accept=".csv,.txt,text/csv,application/json,.json"
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];

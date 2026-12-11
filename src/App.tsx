@@ -5,7 +5,7 @@ import { defaultProject } from './defaults';
 import { fitModule, modelVmpAt } from './physics/module';
 import type { FitResult } from './physics/module';
 import { buildTmy, hoursToTmyDirect } from './weather/tmy';
-import { parseTmyFile, serializeTmy } from './weather/tmyFile';
+import { parseTmyFile, serializeTmyCsv } from './weather/tmyFile';
 import { tmyQuality } from './weather/quality';
 import type { TmyQuality } from './weather/quality';
 import { fetchOpenMeteoYears, geocodeSearch, testOpenMeteoKey } from './weather/openMeteo';
@@ -233,7 +233,7 @@ export default function App() {
 
   const handleSaveTmyFile = () => {
     if (!weather) return;
-    const text = serializeTmy({
+    const text = serializeTmyCsv({
       site: project.site,
       origin: weather.origin,
       builtAtIso: weather.builtAtIso,
@@ -241,12 +241,12 @@ export default function App() {
       months: weather.quality?.months ?? [],
       hours: weather.tmy,
     });
-    const blob = new Blob([text], { type: 'application/json' });
+    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     const stamp = weather.builtAtIso.slice(0, 10);
-    a.download = `pv-sim-tmy_${project.site.latDeg.toFixed(2)}_${project.site.lonDeg.toFixed(2)}_${stamp}.json`;
+    a.download = `pv-sim-tmy_${project.site.latDeg.toFixed(2)}_${project.site.lonDeg.toFixed(2)}_${stamp}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
