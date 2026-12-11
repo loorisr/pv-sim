@@ -56,6 +56,10 @@ parts), so everything above the UI is unit-tested directly.
    TMY/series CSV upload. Local calendar time is standard time
    (`round(lon/15)` h, no DST); Feb 29 is dropped. Quality panel: month
    years, TMY-vs-long-term GHI, radiation closure, coldest hour with light.
+   “Save TMY to file” exports the generated TMY as versioned JSON (8760 h +
+   month selection + site); “Load TMY file” restores it and adopts the stored
+   site coordinates so sun position and TMY stay consistent. Loaded files
+   carry no multi-year source, so no long-term comparison is shown.
    An optional Open-Meteo API key (memory-only unless you tick "remember" —
    `localStorage` is shared across `*.github.io`) routes to the customer
    archive; historical data generally needs the Professional plan.

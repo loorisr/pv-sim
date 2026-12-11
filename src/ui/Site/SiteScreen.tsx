@@ -24,6 +24,8 @@ export function SiteScreen(props: {
   keyTestMessage: string | null;
   onFetchWeather: (force: boolean) => void;
   onPvgisFile: (file: File) => void;
+  onSaveTmy: () => void;
+  onLoadTmyFile: (file: File) => void;
   onUseDemo: () => void;
   weatherBusy: boolean;
   weatherProgress: string | null;
@@ -36,6 +38,7 @@ export function SiteScreen(props: {
 }) {
   const [placeQuery, setPlaceQuery] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const tmyFileRef = useRef<HTMLInputElement>(null);
   const { site, onSite } = props;
   const q = props.weather?.quality;
 
@@ -102,6 +105,8 @@ export function SiteScreen(props: {
         <p className="hint">
           Downloads the last 20 complete years of ERA5 (single dataset for all years, UTC) from Open-Meteo and builds a
           Typical Meteorological Year in your browser. Results are cached in IndexedDB, so a site is downloaded once.
+          “Save TMY to file” archives the generated TMY as a JSON file (for another browser, or backup); “Load TMY file”
+          restores such a file. Loading a file sets the site coordinates stored in it, so sun position and TMY stay consistent.
         </p>
         <ErrorBox message={props.weatherError} />
         {props.weatherProgress ? <Notice>{props.weatherProgress}</Notice> : null}
@@ -123,6 +128,23 @@ export function SiteScreen(props: {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) props.onPvgisFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button type="button" disabled={!props.weather || props.weatherBusy} onClick={props.onSaveTmy} title="Download the current TMY (8760 h + month selection) as a JSON file">
+            Save TMY to file…
+          </button>
+          <button type="button" disabled={props.weatherBusy} onClick={() => tmyFileRef.current?.click()} title="Load a TMY file previously saved from pv-sim">
+            Load TMY file…
+          </button>
+          <input
+            ref={tmyFileRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) props.onLoadTmyFile(f);
               e.target.value = '';
             }}
           />

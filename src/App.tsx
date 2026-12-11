@@ -5,6 +5,7 @@ import { defaultProject } from './defaults';
 import { fitModule, modelVmpAt } from './physics/module';
 import type { FitResult } from './physics/module';
 import { buildTmy, hoursToTmyDirect } from './weather/tmy';
+import { parseTmyFile, serializeTmy } from './weather/tmyFile';
 import { tmyQuality } from './weather/quality';
 import type { TmyQuality } from './weather/quality';
 import { fetchOpenMeteoYears, geocodeSearch, testOpenMeteoKey } from './weather/openMeteo';
@@ -221,6 +222,61 @@ export default function App() {
         builtAtIso: new Date().toISOString(),
         quality,
       });
+      setWeatherProgress(null);
+    } catch (e) {
+      setWeatherError(e instanceof Error ? e.message : String(e));
+      setWeatherProgress(null);
+    } finally {
+      setWeatherBusy(false);
+    }
+  };
+
+  const handleSaveTmyFile = () => {
+    if (!weather) return;
+    const text = serializeTmy({
+      site: project.site,
+      origin: weather.origin,
+      builtAtIso: weather.builtAtIso,
+      warnings: weather.warnings,
+      months: weather.quality?.months ?? [],
+      hours: weather.tmy,
+    });
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const stamp = weather.builtAtIso.slice(0, 10);
+    a.download = `pv-sim-tmy_${project.site.latDeg.toFixed(2)}_${project.site.lonDeg.toFixed(2)}_${stamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleLoadTmyFile = async (file: File) => {
+    setWeatherError(null);
+    setWeatherBusy(true);
+    setWeatherProgress(`Reading ${file.name}…`);
+    try {
+      const parsed = parseTmyFile(await file.text());
+      const quality = tmyQuality(parsed.hours, parsed.months, null, parsed.site.latDeg, parsed.site.lonDeg);
+      setWeather({
+        tmy: parsed.hours,
+        source: null,
+        origin: `${parsed.origin} (loaded from file ${file.name})`,
+        warnings: [
+          ...parsed.warnings,
+          'Loaded from a TMY file: the multi-year source series is not stored in the file, so no long-term-mean comparison is shown.',
+        ],
+        builtAtIso: parsed.builtAtIso,
+        quality,
+      });
+      const dLat = Math.abs(parsed.site.latDeg - project.site.latDeg);
+      const dLon = Math.abs(parsed.site.lonDeg - project.site.lonDeg);
+      if (dLat > 0.05 || dLon > 0.05) {
+        patchProject({ site: parsed.site });
+        setProjectMessage(
+          `Site coordinates set from the TMY file (${parsed.site.name}, ${parsed.site.latDeg.toFixed(3)}°, ${parsed.site.lonDeg.toFixed(3)}°) — sun position and TMY must refer to the same place.`,
+        );
+      }
       setWeatherProgress(null);
     } catch (e) {
       setWeatherError(e instanceof Error ? e.message : String(e));
@@ -519,6 +575,8 @@ export default function App() {
             keyTestMessage={keyTestMessage}
             onFetchWeather={(force) => void handleFetchWeather(force)}
             onPvgisFile={(f) => void handlePvgisFile(f)}
+            onSaveTmy={handleSaveTmyFile}
+            onLoadTmyFile={(f) => void handleLoadTmyFile(f)}
             onUseDemo={handleDemo}
             weatherBusy={weatherBusy}
             weatherProgress={weatherProgress}
