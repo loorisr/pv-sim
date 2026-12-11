@@ -37,22 +37,22 @@ function monthlyCsv(r: SimulationResult): string {
 
 function LossDiagram({ run }: { run: RunDisplay }) {
   const s = run.result.summary;
-  const rows: { label: string; value: number }[] = [
-    { label: 'Module output at effective irradiance, 25 °C', value: s.at25C },
-    { label: 'Thermal loss', value: -s.thermal },
-    { label: 'Module quality loss', value: -s.moduleQuality },
-    { label: 'LID loss', value: -s.lid },
-    { label: 'Mismatch loss', value: -s.mismatch },
-    { label: 'DC wiring loss', value: -s.dcWiring },
-    { label: 'Inverter: minimum power', value: -s.invMinPower },
-    { label: 'Inverter: overload (clipping)', value: -s.invOverload },
-    { label: 'Inverter: minimum voltage', value: -s.invMinVoltage },
-    { label: 'Inverter: maximum voltage', value: -s.invMaxVoltage },
-    { label: 'Inverter: maximum current', value: -s.invMaxCurrent },
-    { label: 'Inverter: conversion loss', value: -s.invConversion },
-    { label: 'AC wiring loss', value: -s.acWiring },
-    { label: 'Availability loss', value: -s.availability },
-    { label: 'Grid energy injected', value: s.grid },
+  const rows: { label: string; value: number; kind: 'in' | 'loss' | 'out' }[] = [
+    { label: 'Module output at effective irradiance, 25 °C', value: s.at25C, kind: 'in' },
+    { label: 'Thermal loss', value: -s.thermal, kind: 'loss' },
+    { label: 'Module quality loss', value: -s.moduleQuality, kind: 'loss' },
+    { label: 'LID loss', value: -s.lid, kind: 'loss' },
+    { label: 'Mismatch loss', value: -s.mismatch, kind: 'loss' },
+    { label: 'DC wiring loss', value: -s.dcWiring, kind: 'loss' },
+    { label: 'Inverter: minimum power', value: -s.invMinPower, kind: 'loss' },
+    { label: 'Inverter: overload (clipping)', value: -s.invOverload, kind: 'loss' },
+    { label: 'Inverter: minimum voltage', value: -s.invMinVoltage, kind: 'loss' },
+    { label: 'Inverter: maximum voltage', value: -s.invMaxVoltage, kind: 'loss' },
+    { label: 'Inverter: maximum current', value: -s.invMaxCurrent, kind: 'loss' },
+    { label: 'Inverter: conversion loss', value: -s.invConversion, kind: 'loss' },
+    { label: 'AC wiring loss', value: -s.acWiring, kind: 'loss' },
+    { label: 'Availability loss', value: -s.availability, kind: 'loss' },
+    { label: 'Grid energy injected', value: s.grid, kind: 'out' },
   ];
   const max = Math.max(...rows.map((r) => Math.abs(r.value)), 1);
   return (
@@ -63,7 +63,7 @@ function LossDiagram({ run }: { run: RunDisplay }) {
             <td>{r.label}</td>
             <td className="num">{fmtInt(r.value)} kWh</td>
             <td className="barcell">
-              <div className="bar" style={{ width: `${(Math.abs(r.value) / max) * 100}%`, opacity: r.value < 0 ? 0.55 : 1 }} />
+              <div className={`bar bar--${r.kind}`} style={{ width: `${(Math.abs(r.value) / max) * 100}%` }} />
             </td>
           </tr>
         ))}

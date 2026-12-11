@@ -41,8 +41,8 @@ function IvCurve({ fit, module }: { fit: FitResult | null; module: ModuleDatashe
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} className="ivsvg" role="img" aria-label="Module I-V curves">
-        <line x1={padL} y1={H - padB} x2={W - 10} y2={H - padB} stroke="#888" />
-        <line x1={padL} y1={padT} x2={padL} y2={H - padB} stroke="#888" />
+        <line className="axis" x1={padL} y1={H - padB} x2={W - 10} y2={H - padB} />
+        <line className="axis" x1={padL} y1={padT} x2={padL} y2={H - padB} />
         {[0, 0.25, 0.5, 0.75, 1].map((f) => (
           <g key={f}>
             <text x={x(vMax * f)} y={H - padB + 18} textAnchor="middle" fontSize="11">{Math.round(vMax * f)}</text>
